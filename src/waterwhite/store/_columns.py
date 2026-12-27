@@ -1,6 +1,6 @@
 """Whole columns, and several reads at the same time (docs/store.md, "Columns").
 
-The proof reads records one at a time through ``_reads``. Grouping the records that
+The walk reads records one at a time through ``_reads``. Grouping the records that
 every rule reads alike (``coverage._kinds``) needs the same facts for every record at
 once, and these methods give them in one statement each, as arrays of numbers. They
 state nothing of their own: what a value means is the caller's business.

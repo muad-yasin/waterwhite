@@ -665,9 +665,43 @@ holds (plan 2.1, Decision 26; DECISIONS.md D-24):
 
 ## 10. What the walk reads
 
-Nothing is loaded as a table. The walk reads the store through its documented
-read methods and through nothing else, one row or one small group of rows at a
-time.
+The walk reads the store through its documented read methods and through nothing
+else.
+
+### Kinds
+
+Most records of a large store are alike to every rule: they differ in their
+names and in nothing a verdict rests on. Two records of one JSONL file are of one
+**kind** when all of these are equal: the weak mark; the member parts and source
+links that name the record; whether the request names it; the edge's derivation,
+verification, label and parent mode, whether it is a generation edge and whether
+it names a job; what condition (g) says of a generation edge; and for each input
+in order, the parent's kind and whether it was used and selected. A record that
+names a parent twice, has more than 32 inputs, or has no kind after 64 passes (a
+cycle, or a very long chain inside one file) is a kind of its own. A shard's
+document has a kind made of the shard, the row's label and the kinds of the
+records the row names.
+
+The first record of each kind, in the order it is asked for, is judged by the
+walk, which states every rule once. Another record of the kind takes its
+verdict, notes and sources. It does not take what names a record: a chain or a
+failing link is only ever that of a first record, and where an answer would name
+another one, that one is walked by itself. The jobs a "does not contain" lists
+are each record's own.
+
+The facts a kind is made of are read a column at a time (docs/store.md,
+"Columns"). Where the store does not hold what its schema says (a parent that is
+gone, a column that holds no whole number), kinds are given up and every record
+is walked. With the generating-model switch on, every record is walked.
+`coverage.Session(store, request, reference=True)` walks record by record in all
+cases; the tests hold the two against each other.
+
+### Record by record
+
+What follows is the walk of one record, and of every record where kinds are not
+used. It reads one row or one small group of rows at a time. By kinds the same
+reads are made for the first record of each kind, and the facts of the others
+come from the columns.
 
 Per JSONL artifact met (the artifact asked about, and each artifact that holds a
 parent), once: its binding; whether any of its records has an edge; its whole-file
@@ -707,6 +741,9 @@ bound by the interpreter's recursion limit. A chain that runs into itself fails
 (a). What grows with the artifact and stays: the untraced steps of a checkpoint's
 history, one entry per generation job a negative rests on, and the store's own
 `History` (the step numbers).
+
+By kinds, memory also holds a few numbers for every occurrence id of the store
+and the columns of the files read.
 
 Speed is not measured here. The lookup of an edge by its child is one indexed
 query. The lookup of the members of one record is made only for an artifact that

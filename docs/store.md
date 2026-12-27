@@ -683,12 +683,38 @@ walk reached a segment that started from scratch. Otherwise `missing` holds the
 with no row), and the part before it is unknown: a history that is not complete
 must never be read as a shorter history.
 
+### Columns
+
+The proof groups records that every rule reads alike (docs/coverage.md,
+"Kinds"), and for that needs the same facts about every record of a file.
+These methods give them in one statement each, as arrays of numbers:
+`record_id_column`, `edge_columns`, `input_columns` and `named_columns`, with
+`last_occurrence_id`, `instance_ids`, `has_edges`, `record_member_parts`,
+`record_link_parts`, `weak_record_ids`, `occurrence_ref`, `occurrence_id` and
+`generation_edges` for what the numbers leave out. A column that holds anything
+but whole numbers and NULLs raises `ColumnUnread`. They state nothing about what
+a value means.
+
+`read_together(tasks)` runs reads and gives their results in the order of the
+tasks. In a database file of 16,000,000 bytes or more they run at the same time,
+up to four at once, each on a connection of its own, opened as the store's own
+was; if the store was written while they ran, it raises
+`StoreWrittenDuringQuery`. They run one after another on the store's own
+connection where the file is smaller, inside a transaction of that connection,
+or where no second connection can be opened. `read_history_part` reads a
+checkpoint's trace states and consumed documents of one segment this way.
+
 ## The loud checks
 
 `store.check_integrity(instance_ids=None, *, models=False)` is the one implementation of the loud
 faults (plan 3.4, the last paragraph of 2.2). A fault raises a named error of the
 integrity family (exit code 3). A query calls this before it prints anything and
 prints no answer when it raises.
+
+Checks 3 and 4 and the reads of check 5 are made side by side (`read_together`)
+before their turn. That only tells what is sound: a check that found anything is
+made again at its place, so which fault is raised, and in what words, is what
+the checks one after another give.
 
 What each check compares (D-18), in the order in which they raise:
 
