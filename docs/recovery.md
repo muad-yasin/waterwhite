@@ -212,8 +212,8 @@ then rest on your word, which the tool cannot check.
 - It is shown: the result counts the lines (`stated_no_record_lines`), `check`,
   `report` and `verify` list the store's statements (`stated_no_record`), and the
   scope of a "does not contain" that rests on one names the input and its lines.
-- It does not reach `verify`'s comparison: a file with such a line reads "not
-  compared" all the same.
+- `verify` needs no statement: it compares such a line by its bytes, and the two
+  sides read "equal" only where each such line has its byte-identical partner.
 
 An input with such lines and not one readable text is refused ("input not read").
 

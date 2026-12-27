@@ -1335,6 +1335,10 @@ def _verification_text(made: dict) -> str:
              *("  stated to hold no record: " + _statement_text(s) for s in made.get("stated_no_record", ())),
              f"  record multisets: {made['multisets']} ({made['differing_records']} differing records)",
              f"  shard digests: {made['per_shard_digests']}"]
+    for entry in made["releases"]:
+        if entry.get("unread_compared_by_bytes"):
+            lines.append(f"  {entry['artifact']}: {entry['unread_compared_by_bytes']} lines that give no "
+                         "text, compared by their bytes")
     if made["unresolved_records"]:
         lines.append(f"  unresolved records in the report: {made['unresolved_records']}")
     for entry in made["kept"]:

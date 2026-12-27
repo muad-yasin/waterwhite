@@ -1565,10 +1565,14 @@ the successors registered, holds every instance of the report and is certified.
   both sides, the multiset of (fingerprint, multiplicity) of its lines, the
   fingerprint being the tool's own (section 3) of the text after the store's
   normaliser; a blank line and an empty text count under no fingerprint. A line that is not
-  blank and gives no text is in no multiset: its file is not "equal" (`releases` gives `equal`
-  null, or false where the lines read differ, and `differences` has a "not compared" note).
+  blank and gives no text counts under the SHA-256 of its own bytes, in keys apart from the
+  fingerprints: the line feed is no part of a line and one carriage return before it is
+  dropped, so the line ending decides nothing. The entry in `releases` then gives
+  `unread_compared_by_bytes`, how many lines were paired this way (absent when none). While
+  one has no byte-identical partner the file is not "equal" (`equal` null, or false where the
+  lines read differ, and `differences` has a "not compared" note).
   It is "equal", "differ", "not compared" (no file is named on both
-  sides, or one has such a line) or "not claimed": equality is claimed only for a report with no unresolved
+  sides, or one has an unread line with no partner) or "not claimed": equality is claimed only for a report with no unresolved
   record (plan 4.2), so with `unresolved_records` above 0 the word is "not claimed"
   and the differences are still listed. A file or shard the report keeps or rewrites
   that the sides do not name on both sides keeps the word from reading "equal": it is

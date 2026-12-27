@@ -10,6 +10,7 @@ them. It builds no coverage answer and writes nothing.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -257,31 +258,40 @@ def _side(sides: Mapping | None, which: str) -> dict:
 # --- The multiset of (fingerprint, multiplicity) ------------------------------------------
 
 
-def _read_multiset(store, path: Path, text_field: str) -> tuple[Counter, dict, int, int]:
-    """Stream one JSONL file once: the multiset of the lines' fingerprints (a blank
-    line, or one with an empty text, has none), where each fingerprint's lines are,
-    the number of lines, and the number of lines that were not read: not blank and
-    with no text, so they could hold any text and are in no multiset. The fingerprint
-    is the tool's own, of the text after the store's normaliser, as the lines of a
-    registered file have it."""
+def _read_multiset(store, path: Path, text_field: str) -> tuple[Counter, dict, int]:
+    """Stream one JSONL file once: the multiset of its lines, where each value's lines
+    are, and the number of lines. A line counts under the fingerprint of its text, the
+    tool's own, of the text after the store's normaliser, as the lines of a registered
+    file have it; a blank line or an empty text under None. A line that is not read (not
+    blank, and no text in the field) could hold any text, so it counts under the digest
+    of its own bytes, in a key of another kind that meets no fingerprint: two lines with
+    the same bytes hold the same text, whatever field one reads. The line ending decides
+    nothing: the line feed is no part of a line (``ids.split_lines``), and one carriage
+    return before it is dropped."""
     function = normalise.get(store.normaliser)
     counts: Counter = Counter()
     where: dict = {}
-    number = unread = 0
+    number = 0
     for raw in ids.read_lines(path):
         number += 1
         text = capture.line_text(raw, text_field)
         fingerprint = None
         if text is None and raw.strip():
-            unread += 1
-            continue
-        if text is not None:
+            fingerprint = (_UNREAD, hashlib.sha256(raw.removesuffix(b"\r")).digest())
+        elif text is not None:
             normalised = function(text)
             if normalised:
                 fingerprint = ids.fingerprint(normalised)
         counts[fingerprint] += 1
         where.setdefault(fingerprint, []).append(number)
-    return counts, where, number, unread
+    return counts, where, number
+
+
+_UNREAD = "unread"
+
+
+def _unread_key(key: object) -> bool:
+    return isinstance(key, tuple)
 
 
 def _fingerprint_text(fingerprint: bytes | None) -> str | None:
@@ -290,10 +300,16 @@ def _fingerprint_text(fingerprint: bytes | None) -> str | None:
 
 def _compare_files(store, name: str, repaired: Path, reference: Path, text_field: str):
     """The release entry and the differences of one JSONL file named on both sides."""
-    held, where, lines, unread = _read_multiset(store, repaired, text_field)
-    wanted, _, reference_lines, reference_unread = _read_multiset(store, reference, text_field)
+    held, where, lines = _read_multiset(store, repaired, text_field)
+    wanted, _, reference_lines = _read_multiset(store, reference, text_field)
     differences = []
+    by_bytes = alone = reference_alone = 0
     for fingerprint in held.keys() | wanted.keys():
+        if _unread_key(fingerprint):
+            by_bytes += min(held[fingerprint], wanted[fingerprint])
+            alone += max(held[fingerprint] - wanted[fingerprint], 0)
+            reference_alone += max(wanted[fingerprint] - held[fingerprint], 0)
+            continue
         if held[fingerprint] == wanted[fingerprint]:
             continue
         locators = [ids.line_locator(n) for n in where.get(fingerprint, [])]
@@ -303,15 +319,18 @@ def _compare_files(store, name: str, repaired: Path, reference: Path, text_field
         })
     differences.sort(key=lambda d: (d["artifact"], min(
         (int(loc[1:]) for loc in d["locators"]), default=1 << 62), d["fingerprint"] or ""))
-    # A line that was not read is never "equal": where the lines that were read agree,
-    # the file is not compared; where they differ, it differs as before.
+    # An unread line without its byte-identical partner is never "equal": where the lines
+    # that were read agree, the file is not compared; where they differ, it differs.
     equal = not differences
-    if unread or reference_unread:
+    if alone or reference_alone:
         equal = None if equal else False
         differences.append(_one_sided(name, "neither", (
-            f"not compared: {unread} lines of the repaired file and {reference_unread} of the "
-            f"reference file give no text in the field {text_field!r}")))
+            f"not compared: {alone} lines of the repaired file and {reference_alone} of the "
+            f"reference file give no text in the field {text_field!r} and have no "
+            "byte-identical line on the other side")))
     entry = {"artifact": name, "repaired": lines, "reference": reference_lines, "equal": equal}
+    if by_bytes:  # present only when there is one
+        entry["unread_compared_by_bytes"] = by_bytes
     return entry, differences
 
 

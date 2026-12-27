@@ -1067,10 +1067,14 @@ read-only and writes nothing. The JSON form is in `docs/interfaces.md` section 7
   mixture that reads it is read as one the report leaves unresolved, with a reason of
   its own.
 - A line of a compared JSONL file that is not blank and gives no text in the
-  field is never "equal": it could hold any text. The file's entry in `releases`
-  has `equal` null (or false where the lines that were read differ),
-  `differences` names it with a note "not compared: N lines ...", `multisets`
-  reads "not compared" (or "differ"), and `--require-held` does not hold.
+  field could hold any text, so it is compared by its bytes: the same line, the
+  same number of times, on both sides holds the same text. The line ending (LF,
+  CRLF, or none on the last line) is not compared. The file's entry in `releases`
+  says how many lines were paired so (`unread_compared_by_bytes`). While one has
+  no byte-identical partner, the entry has `equal` null (or false where the lines
+  that were read differ), `differences` names the file with a note "not compared:
+  N lines ...", `multisets` reads "not compared" (or "differ"), and
+  `--require-held` does not hold.
 - The report is read for `form`, `request`, each artifact's `artifact`, `instance`,
   `kind`, `action` and `successor` (null allowed), `rows_in_successor` and
   `documents_in_successor` of a rewritten artifact, the artifacts named in `withheld` (a report that carries any never holds), the shards under
