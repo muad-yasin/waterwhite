@@ -149,6 +149,20 @@ def _no_usable_trace(segment) -> str | None:
     return None
 
 
+def _open_by_trace(state) -> tuple[str | None, bool]:
+    """Why a step's trace leaves it open, and whether the operator's note on it has to
+    be read as well. Nothing here depends on which step it is."""
+    why = None
+    if not state.traced:
+        why = "the step has no trace"
+    elif state.uncovered_samples:
+        why = f"{state.uncovered_samples} of its samples have an uncovered token range"
+    elif state.unbacked_samples:
+        why = (f"{state.unbacked_samples} of its samples are marked as covered beyond the rows "
+               "the trace holds for them")
+    return why, bool(state.traced and state.last_sample_tokens_read is not None)
+
+
 def _open_steps(store, traces: "_Traces", segment, part: HistorySegment, upto: int,
                 states=None) -> tuple[list[tuple[int, str]], dict[int, tuple[int, int]]]:
     """Condition 2.2(e) for the part of a segment up to ``upto``: every step that is
@@ -161,15 +175,8 @@ def _open_steps(store, traces: "_Traces", segment, part: HistorySegment, upto: i
     if states is None:
         states = store.trace_states(part.segment, upto_step=upto)
     for state in states:
-        why = None
-        if not state.traced:
-            why = "the step has no trace"
-        elif state.uncovered_samples:
-            why = f"{state.uncovered_samples} of its samples have an uncovered token range"
-        elif state.unbacked_samples:
-            why = (f"{state.unbacked_samples} of its samples are marked as covered beyond the rows "
-                   "the trace holds for them")
-        if state.traced and state.last_sample_tokens_read is not None:
+        why, noted = _open_by_trace(state)
+        if noted:
             notes[state.step] = (state.last_sample_tokens_read, state.sample_rows - 1)
             trace = traces.get(part.segment, state.step)
             samples = () if trace is None else trace.samples
@@ -341,7 +348,8 @@ def checkpoint_outcome(walk: Session, artifact: Artifact) -> Outcome:
         if kinds is not None:  # read at the same time, ahead of where they are used
             also, take = kinds.ahead()
             states, documents, ordered, ahead = store.read_history_part(
-                part.segment, part.steps, upto, also)
+                part.segment, part.steps, upto, also,
+                tell=lambda state: any(_open_by_trace(state)))
             take(ahead)
         open_steps, notes = _open_steps(store, traces, segment, part, upto, states)
         for step, why in open_steps:

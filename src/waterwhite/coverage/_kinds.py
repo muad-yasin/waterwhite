@@ -188,8 +188,9 @@ class Kinds:
         columns of the JSONL artifacts the loud checks just looked at. It is a guess that
         saves time and decides nothing: a read that fails is made again, and fails in its
         place, when the walk comes to it, and what is not guessed is read then."""
-        files = sorted(instance for instance in self.walk.store.last_checked_record_artifacts()
-                       if instance not in self._lines and instance not in self._ahead)
+        files = [] if self.walk.store.reading() is not None else sorted(
+            instance for instance in self.walk.store.last_checked_record_artifacts()
+            if instance not in self._lines and instance not in self._ahead)
 
         def take(results: list | None) -> None:
             for number, instance in enumerate(files if results is not None else ()):
@@ -308,10 +309,7 @@ class Kinds:
                 self._grow(store.last_occurrence_id())
             instances = store.instance_ids() if queue else {}
             while queue:
-                missing = [instance for instance in queue if instance not in self._ahead]
-                columns = store.read_together(_reads_of(missing))
-                for number, instance in enumerate(missing):
-                    self._ahead[instance] = columns[_READS * number:_READS * (number + 1)]
+                self._read([instance for instance in queue if instance not in self._ahead])
                 reached: set[int] = set()
                 for instance in queue:
                     read[instance] = self._ahead.pop(instance)
@@ -326,6 +324,24 @@ class Kinds:
             self.declined = True
             return False
         return True
+
+    def _read(self, instances: list[str]) -> None:
+        """Put the columns of these artifacts in ``_ahead``: out of the store's one
+        reading where there is one, else by reads of their own."""
+        store = self.walk.store
+        held = {instance: store.record_columns(instance) for instance in instances}
+        alone = [instance for instance in instances if held[instance] is None]
+        columns = store.read_together(_reads_of(alone))
+        for number, instance in enumerate(alone):
+            self._ahead[instance] = columns[_READS * number:_READS * (number + 1)]
+        shared = [instance for instance in instances if held[instance] is not None]
+        generated = {instance: store.generation_made(instance) for instance in shared}
+        edged = [instance for instance in shared
+                 if generated[instance] is None and held[instance][1].generation.any()]
+        generated.update(zip(edged, store.read_together(
+            [partial(_generation, instance_id=instance) for instance in edged])))
+        for instance in shared:
+            self._ahead[instance] = [*held[instance], generated[instance] or []]
 
     def _grow(self, last: int) -> None:
         if not 0 <= last < 4_000_000_000:
@@ -372,7 +388,8 @@ class Kinds:
             if edges.generation.any():
                 for child, edge in generated:
                     self._edges[child] = edge
-                    bound[place(np.array([child]))] = self.walk._bound_established(edge)
+                children = np.array([child for child, _edge in generated], oids.dtype)
+                bound[place(children)] = [self.walk._bound_established(edge) for _child, edge in generated]
                 if any(child not in self._edges for child in edges.child[edges.generation != 0].tolist()):
                     raise _Declined()
 

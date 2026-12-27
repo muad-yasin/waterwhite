@@ -704,6 +704,32 @@ connection where the file is smaller, inside a transaction of that connection,
 or where no second connection can be opened. `read_history_part` reads a
 checkpoint's trace states and consumed documents of one segment this way.
 
+### One reading
+
+A question about a checkpoint, about the whole store, or about artifacts that hold
+at least half of its records meets nearly every row of the tables the proof reads.
+In a database file of 16,000,000 bytes or more each of those tables is then read
+once (`begin_reading`), in blocks of its key, by four readers and without a join,
+as whole numbers. The joins and counts that the statements make are made of these
+columns instead: the records, edges and inputs of a file, a segment's trace states
+and consumed documents, and for the loud checks whether every named parent is
+there and every trace counts its samples. Each of these is held against its
+statement by a test, on healthy and damaged stores.
+
+The reading decides nothing. A check is skipped only where the reading finds
+nothing wrong; otherwise its statement runs, at its place. A column that holds
+anything but whole numbers and NULLs, or a word no list has, is left unread and
+the statements answer. The reading belongs to one state of the store: written
+under, it refuses (`StoreWrittenDuringQuery`), and a later question starts
+another. It is not used inside a transaction of the store's own connection.
+The generation edges of the files asked about are made while the checks run.
+
+The trace states of one segment are asked about once for all steps that differ in
+their number alone: a step whose state says nothing (traced, whole, no
+operator's note) is left out.
+
+The reading is held in memory until the store is closed.
+
 ## The loud checks
 
 `store.check_integrity(instance_ids=None, *, models=False)` is the one implementation of the loud

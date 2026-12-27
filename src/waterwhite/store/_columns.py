@@ -21,7 +21,6 @@ from typing import NamedTuple
 
 import numpy as np
 
-from .. import vocabulary as v
 from ..errors import StoreWrittenDuringQuery
 from ..records import OccurrenceRef
 from ._reads import (
@@ -36,41 +35,26 @@ from ._reads import (
     ReadMixin,
     _log_view,
 )
+from ._reading import (
+    GENERATION,
+    HAS_JOB,
+    HEAD,
+    NULL as _NULL,
+    READERS,
+    RECORD_TABLES,
+    SELECTED,
+    TRACE_TABLES,
+    USED,
+    ColumnUnread,
+    Edges,
+    Inputs,
+    Reading,
+)
 from .views import ConsumedDocument, StoredEdge, TraceState
 
-READERS = 4
 # Below this size of the database file the reads are made one after another: opening
 # connections and starting threads costs more than a small store's reads can gain.
 TOGETHER_FROM_BYTES = 16_000_000
-_NULL = -(1 << 62) - 1  # stands for NULL in a column of numbers; no store writes it
-
-
-class ColumnUnread(Exception):
-    """A column does not hold one whole number for every row."""
-
-
-class Edges(NamedTuple):
-    """The edges whose child lies in one artifact, one entry per edge. ``head`` is one
-    number, from 1, for the derivation, verification, label and parent mode."""
-
-    child: np.ndarray  # occurrence id
-    head: np.ndarray
-    generation: np.ndarray
-    has_job: np.ndarray
-
-
-class Inputs(NamedTuple):
-    """The inputs of those edges, one entry per input, in no order. ``artifact`` is -1
-    when the parent's occurrence or its artifact is gone."""
-
-    child: np.ndarray
-    position: np.ndarray
-    parent: np.ndarray  # occurrence id
-    used: np.ndarray
-    selected: np.ndarray
-    artifact: np.ndarray  # the parent's artifact id
-
-
 class Named(NamedTuple):
     """The records a shard's map names: the rows (``parent`` -1 for a row that names no
     record) and the candidates, each with the named record's artifact id (-1: gone)."""
@@ -106,30 +90,10 @@ def _row_count(store, *, segment_id: int) -> int:
         "SELECT COUNT(*) FROM trace_row WHERE segment_id = ?", (segment_id,)).fetchone()[0]
 
 
-def _head_code(column: str, words: Sequence[str]) -> str:
-    """A number for each word of a closed list, from 1, and 0 for NULL. Any other value
-    gives NULL."""
-    listed = " ".join(f"WHEN '{word}' THEN {number}" for number, word in enumerate(words, 1))
-    return f"CASE WHEN {column} IS NULL THEN 0 ELSE CASE {column} {listed} END END"
-
-
-def _truth(column: str) -> str:
-    """A truth value as 1 or 0, and as a text, which leaves the column unread, when it
-    is no whole number."""
-    return f"CASE typeof({column}) WHEN 'integer' THEN {column} <> 0 ELSE '?' END"
-
-
-# What an edge holds that is a word of a closed list, as one number; a word no list has
-# leaves the column unread, so that two such words never count as the same.
-_HEAD = (
-    f"coalesce(1 + ({_head_code('e.derivation', v.DERIVATIONS)}) + 16 * ({_head_code('e.verification', v.VERIFICATIONS)}) "
-    f"+ 256 * ({_head_code('e.label', v.LABELS)}) + 4096 * ({_head_code('e.parent_mode', v.PARENT_MODES)}), '?')"
-)
-
-
 class ColumnMixin(ReadMixin):
     _immutable = False  # set by ``Store.open``: the file is read as it is
     _checked: tuple[str, ...] = ()
+    _reading: Reading | None = None
 
     def last_checked_record_artifacts(self) -> tuple[str, ...]:
         """The JSONL artifacts the last loud checks of this store looked at: a guess at
@@ -175,8 +139,47 @@ class ColumnMixin(ReadMixin):
             raise StoreWrittenDuringQuery()
         return found
 
+    # ------------------------------------------------------------------------------
+    # One reading of the raw tables
+    # ------------------------------------------------------------------------------
+
+    def begin_reading(self, *, traces: bool) -> None:
+        """Start the one reading of the raw tables for the state the store is in
+        (``_reading``), where reads can be made at the same time (``read_together``).
+        ``traces`` adds the trace tables. It returns at once."""
+        if self._conn.in_transaction or self._path.stat().st_size < TOGETHER_FROM_BYTES:
+            return
+        try:
+            reading = self.reading()
+            if reading is None:
+                self._reader()._conn.close()
+                reading = self._reading = Reading(self)
+            reading.start(RECORD_TABLES + (TRACE_TABLES if traces else ()))
+        except sqlite3.Error:
+            self._reading = None
+
+    def reading(self) -> Reading | None:
+        """The reading begun for the store as it is now, or None."""
+        reading = self._reading
+        if reading is None or self._conn.in_transaction or reading.mark != self.state_mark():
+            return None
+        return reading
+
+    def record_columns(self, instance_id: str) -> tuple[np.ndarray, Edges, Inputs] | None:
+        """``record_id_column``, ``edge_columns`` and ``input_columns`` of an artifact
+        from the reading; None when there is none or it cannot give them."""
+        reading = self.reading()
+        if reading is None:
+            return None
+        artifact_id = self._artifact_id(instance_id)
+        try:
+            return reading.records(artifact_id), reading.edges(artifact_id), reading.inputs(artifact_id)
+        except ColumnUnread:
+            return None
+
     def read_history_part(
-        self, segment: str, steps: Sequence[int], upto_step: int, also: Sequence[Callable] = ()
+        self, segment: str, steps: Sequence[int], upto_step: int, also: Sequence[Callable] = (),
+        tell: Callable[[TraceState], object] | None = None,
     ) -> tuple[list[TraceState], list[ConsumedDocument], bool, list | None]:
         """``trace_states`` and ``trace_documents`` of a segment up to a step, the states
         in one range of ``steps`` (its registered steps, in order) for each reader, and
@@ -184,7 +187,18 @@ class ColumnMixin(ReadMixin):
         ``trace_hits`` can give it: it is unless a row claims this segment and belongs to
         another's trace.
         ``also`` are further reads for the same readers; their results are the last value,
-        None when the reads could not be made together."""
+        None when the reads could not be made together.
+        With ``tell``, states that it says nothing of may be left out; it is asked once
+        for states that differ in their step alone."""
+        reading = self.reading()
+        if tell is not None and reading is not None and reading.has(*TRACE_TABLES):
+            segment_id = self._segment_row(segment)["segment_id"]
+            try:
+                states = reading.states(segment_id, upto_step, tell)
+                documents, ordered = reading.documents(segment_id, upto_step)
+                return states, documents, ordered, self.read_together(also)
+            except ColumnUnread:
+                pass
         size = len(steps) // (READERS - 1) + 1
         starts = [steps[at] for at in range(size, len(steps), size)]
         row = self._segment_row(segment)
@@ -249,17 +263,15 @@ class ColumnMixin(ReadMixin):
     def edge_columns(self, instance_id: str) -> Edges:
         return Edges(*self._columns(
             "c h g j",
-            f"SELECT e.child_id AS c, {_HEAD} AS h, "
-            f"{_truth('e.is_generation')} AS g, "
-            "CASE typeof(e.job_name) WHEN 'text' THEN e.job_name <> '' WHEN 'null' THEN 0 ELSE '?' END AS j "
+            f"SELECT e.child_id AS c, {HEAD} AS h, {GENERATION} AS g, {HAS_JOB} AS j "
             "FROM occurrence c JOIN edge e ON e.child_id = c.occurrence_id WHERE c.artifact_id = ?",
             (self._artifact_id(instance_id),)))
 
     def input_columns(self, instance_id: str) -> Inputs:
         return Inputs(*self._columns(
             "c n p u s a",
-            f"SELECT e.child_id AS c, i.position AS n, i.occurrence_id AS p, {_truth('i.used')} AS u, "
-            f"{_truth('i.selected')} AS s, "
+            f"SELECT e.child_id AS c, i.position AS n, i.occurrence_id AS p, {USED} AS u, "
+            f"{SELECTED} AS s, "
             "ifnull(a.artifact_id, -1) AS a "
             "FROM occurrence c JOIN edge e ON e.child_id = c.occurrence_id "
             "JOIN edge_input i ON i.edge_id = e.edge_id "
@@ -353,9 +365,17 @@ class ColumnMixin(ReadMixin):
             (self._artifact_id(instance_id),),
         )]
 
+    def generation_made(self, instance_id: str) -> list[tuple[int, StoredEdge]] | None:
+        """``generation_edges`` of an artifact where the checks made them already."""
+        reading = self.reading()
+        return None if reading is None else reading.generated.get(instance_id)
+
     def generation_edges(self, instance_id: str) -> list[tuple[int, StoredEdge]]:
         """(child's occurrence id, edge) for the generation edges of this artifact, each
         as ``edge_of`` gives it, read together rather than edge by edge."""
+        made = self.generation_made(instance_id)
+        if made is not None:
+            return made
         artifact_id = self._artifact_id(instance_id)
         held = ("(SELECT e.{} FROM occurrence c JOIN edge e ON e.child_id = c.occurrence_id "
                 "WHERE c.artifact_id = ? AND e.is_generation)")

@@ -78,7 +78,8 @@ from ..errors import (
     TraceSampleCountMismatch,
 )
 from . import artifact_files
-from ._columns import ColumnMixin
+from ._columns import ColumnMixin, ColumnUnread
+from ._reading import TRACE_TABLES
 from ._core import DiskState
 from ._reads import parent_missing
 from .views import FILE_ABSENT, FILE_NONE, FILE_PARTIAL, FILE_PRESENT, MissingFile
@@ -299,8 +300,17 @@ class IntegrityMixin(ColumnMixin):
         read the segments of the checkpoints' histories in the closure (every
         segment, for the whole store), the mixtures and the bindings of the
         artifacts in the closure."""
+        # The one reading starts as early as it is known to be wanted: all of the
+        # store, or a checkpoint, whose history reaches most of it.
+        instance_ids = None if instance_ids is None else tuple(instance_ids)
+        asked = () if instance_ids is None else [self._artifact_row(instance) for instance in instance_ids]
+        history = any(row is not None and row["kind"] == v.KIND_CHECKPOINT for row in asked)
+        if instance_ids is None or history:
+            self.begin_reading(traces=True)
         artifacts, segments = self._scope(instance_ids, models)
         conn = self._conn
+        if instance_ids is not None and not history and self._most_records(artifacts):
+            self.begin_reading(traces=False)
         self._checked = tuple(a["instance_id"] for a in artifacts if a["kind"] == v.KIND_JSONL)
 
         bound: list[tuple[sqlite3.Row, sqlite3.Row]] = []
@@ -417,6 +427,20 @@ class IntegrityMixin(ColumnMixin):
                 self._check_record_numbers(artifact, binding, name(binding))
         self._check_blend_digests(segments)
 
+    def _with_generation(self, reading, artifacts: list[sqlite3.Row]) -> list[str]:
+        """The JSONL artifacts among these that have a generation edge."""
+        try:
+            return [a["instance_id"] for a in artifacts if a["kind"] == v.KIND_JSONL
+                    and reading.edges(a["artifact_id"]).generation.any()]
+        except (ColumnUnread, StoreWrittenDuringQuery, sqlite3.Error):
+            return []
+
+    def _most_records(self, artifacts: list[sqlite3.Row]) -> bool:
+        """Whether these artifacts hold at least half of the store's records."""
+        held = sum(self._conn.execute("SELECT COUNT(*) FROM occurrence WHERE artifact_id = ?",
+                                      (artifact["artifact_id"],)).fetchone()[0] for artifact in artifacts)
+        return held * 2 >= self.last_occurrence_id()
+
     def _read_ahead(
         self, artifacts: list[sqlite3.Row], segments: dict[int, int] | None, listed: list[int] | None
     ) -> tuple[set[str], dict[int, DiskState]]:
@@ -443,16 +467,41 @@ class IntegrityMixin(ColumnMixin):
                     return artifact_id, None
             return task
 
-        tasks = [found_nothing("parents", IntegrityMixin._check_parents, listed),
-                 found_nothing("traces", IntegrityMixin._check_traces, segments)]
-        tasks += [read(a["artifact_id"], a["kind"], self._disk_path(a["path"]))
-                  for a in artifacts if a["kind"] in _FILE_KINDS and a["path"] is not None]
+        reading = self.reading()
+        checks = [] if reading is not None else [
+            found_nothing("parents", IntegrityMixin._check_parents, listed),
+            found_nothing("traces", IntegrityMixin._check_traces, segments)]
+        tasks = checks + [read(a["artifact_id"], a["kind"], self._disk_path(a["path"]))
+                          for a in artifacts if a["kind"] in _FILE_KINDS and a["path"] is not None]
+        # With the one reading, the walk's generation edges are made in the same go.
+        ahead = [] if reading is None else self._with_generation(reading, artifacts)
+
+        def made(instance_id: str):
+            def task(store):
+                try:
+                    return store.generation_edges(instance_id)
+                except Exception:  # read again, and refused, when the walk comes to it
+                    return None
+            return task
+
         try:
-            done = self.read_together(tasks)
+            done = self.read_together(tasks + [made(instance) for instance in ahead])
         except (StoreWrittenDuringQuery, sqlite3.Error):
             return set(), {}
-        return ({name for name in done[:2] if name is not None},
-                {artifact_id: disk for artifact_id, disk in done[2:] if disk is not None})
+        for instance, edges in zip(ahead, done[len(tasks):]):
+            if edges is not None:
+                reading.generated[instance] = edges
+        done = done[:len(tasks)]
+        sound = {name for name in done[:len(checks)] if name is not None}
+        if reading is not None:
+            try:
+                if reading.parents_sound():
+                    sound.add("parents")
+                if reading.has(*TRACE_TABLES) and reading.traces_sound():
+                    sound.add("traces")
+            except (ColumnUnread, StoreWrittenDuringQuery, sqlite3.Error):
+                pass  # what was not said sound is checked in its place
+        return sound, {artifact_id: disk for artifact_id, disk in done[len(checks):] if disk is not None}
 
     # ------------------------------------------------------------------------------
     # Checks 6 to 9
