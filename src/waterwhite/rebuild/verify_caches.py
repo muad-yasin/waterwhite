@@ -103,7 +103,7 @@ def _try_rebuild(store, segment, corrected_instance: str) -> tuple[bool, str | N
     return True, None
 
 
-def _mixture_entries(store, report: Mapping) -> dict[str, dict]:
+def mixture_entries(store, report: Mapping) -> dict[str, dict]:
     """The report's mixture entries by the instance id of the mixture they name, the
     report's own instance id and the one the store holds for the name alike."""
     found = {}
@@ -120,7 +120,7 @@ def _mixture_entries(store, report: Mapping) -> dict[str, dict]:
 def check_caches(store, report: Mapping) -> list[dict]:
     """The ``caches`` entries: one per run segment of every run that has a segment
     on a mixture the report rewrites, in the order of the runs and their segments."""
-    mixtures = _mixture_entries(store, report)
+    mixtures = mixture_entries(store, report)
     entries = []
     for run in store.runs():
         segments = [store.segment(name) for name in store.segments(run)]

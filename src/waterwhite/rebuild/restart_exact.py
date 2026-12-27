@@ -8,6 +8,10 @@ shard of the corrected mixture is not registered or not readable, the join is no
 verified for the run's release), the phase start is stated as an assumption and the
 entry says that no step comparison is possible (F7).
 
+A segment on a mixture that may change and for which no corrected mixture is named (no
+successor is registered, or the mixture reads the fourth word) cannot be compared. It
+counts as a segment that may differ: ``verify`` never names a later one past it.
+
 Whether a run record holds every setting a replay needs is the check of
 ``replay_check``, which the report asks as well: a run that fails it is given the
 phase start without the replay being tried, and the report states the same restart
@@ -49,44 +53,65 @@ def _first_difference(store, segment, corrected_instance: str) -> int | None:
     return None
 
 
-def _compared(store, stale: list[dict]) -> tuple[str, int | None]:
-    """(the segment, the step) of the first difference over the stale segments of a
-    run in their order; the first stale segment and no step where none differs."""
-    for entry in stale:
+def _compared(store, may_differ: list[dict]) -> tuple[str, int | None, bool]:
+    """(the segment, the step, True) of the first difference over the segments of a run
+    that may differ, in their order; the first of them and no step where none differs.
+    (the segment, None, False) at the first segment that cannot be compared because it
+    has no corrected mixture: nothing after it can be said."""
+    for entry in may_differ:
+        if not entry["stale"]:
+            return entry["segment"], None, False
         segment = store.segment(entry["segment"])
         corrected = store.resolve(entry["corrected_mixture"])
         if segment is None or corrected is None:
             raise LookupError("the segment or its corrected mixture is not registered")
         step = _first_difference(store, segment, corrected.instance_id)
         if step is not None:
-            return segment.name, step
-    return stale[0]["segment"], None
+            return segment.name, step, True
+    return may_differ[0]["segment"], None, True
+
+
+def _uncompared(store, mixtures: Mapping, item: dict) -> bool:
+    """Whether a ``caches`` entry is of a segment whose mixture may change while no
+    corrected mixture is named for it, so that it reads neither stale nor not stale."""
+    if item.get("stale") is not None:
+        return False
+    segment = store.segment(item["segment"])
+    if segment is None:
+        return False
+    action = mixtures.get(segment.mixture_instance_id, {}).get("action")
+    return action in (v.ACTION_REWRITE, v.ACTION_CLEAN_PLACE_NOT_STATED)
 
 
 def exact_rerun_restarts(store, report: Mapping, caches: list[dict]) -> list[dict]:
     """The ``restarts`` entries of the verification, one per run that has a stale
     segment, in the order the runs first appear in ``caches``."""
     entries = []
+    mixtures = verify_caches.mixture_entries(store, report)
     for run in dict.fromkeys(item["run"] for item in caches if item.get("stale")):
         order = {name: place for place, name in enumerate(store.segments(run))}
-        stale = sorted((item for item in caches if item["run"] == run and item.get("stale")),
-                       key=lambda item: order.get(item["segment"], len(order)))
-        made = None
-        held = [store.segment(item["segment"]) for item in stale]
-        if replay_check.replayable(held) and all(item.get("rebuilt") for item in stale):
+        may_differ = sorted(
+            (item for item in caches if item["run"] == run
+             and (item.get("stale") or _uncompared(store, mixtures, item))),
+            key=lambda item: order.get(item["segment"], len(order)))
+        fallback = may_differ[0]["segment"]
+        held = [store.segment(item["segment"]) for item in may_differ]
+        if replay_check.replayable(held) and all(
+                item.get("rebuilt") for item in may_differ if item["stale"]):
             try:
-                made = _compared(store, stale)
+                segment, step, compared = _compared(store, may_differ)
             except IntegrityFault:
                 raise
             except (LookupError, WaterwhiteError, ValueError, OSError):
-                made = None  # the corrected order cannot be built: F7's fallback below
-        if made is not None:
-            segment, step = made
-            entries.append({"run": run, "segment": segment, "step": step,
-                            "basis": v.RESTART_BASIS_ORDER_DIFFERS,
-                            "step_comparison": v.STEP_COMPARISON_MADE})
-            continue
-        segment, step = replay_check.phase_start(store, stale[0]["segment"])
+                pass  # the corrected order cannot be built: F7's fallback below
+            else:
+                if compared:
+                    entries.append({"run": run, "segment": segment, "step": step,
+                                    "basis": v.RESTART_BASIS_ORDER_DIFFERS,
+                                    "step_comparison": v.STEP_COMPARISON_MADE})
+                    continue
+                fallback = segment
+        segment, step = replay_check.phase_start(store, fallback)
         entries.append({"run": run, "segment": segment, "step": step,
                         "basis": v.RESTART_BASIS_PHASE_START,
                         "step_comparison": v.STEP_COMPARISON_NOT_POSSIBLE})

@@ -36,7 +36,8 @@ import pytest
 from waterwhite import vocabulary as v
 
 import rb_kit
-from rb_kit import report_through_cli, run, write_json
+from keep_kit import add_mixture, add_run, add_shard
+from rb_kit import hand_report, report_through_cli, run, write_json
 
 BY_VERIFY = "stated by the verification of the repair, once the successor shards exist"
 FORM = ["run_record_replayable", "segment", "step", "basis", "step_comparison"]
@@ -256,3 +257,64 @@ def test_for_an_unseeded_run_the_report_and_verify_state_the_same_restart(
         assert (made["segment"], made["step"], made["basis"], made["step_comparison"]) == (
             reported["segment"], reported["step"], reported["basis"],
             reported["step_comparison"]), run_name
+
+
+# --- A run whose earlier segment verify cannot compare -----------------------------------
+
+
+def two_segment_run(world, first: str) -> list[str]:
+    """Run W: a segment on a mixture for which ``verify`` names no corrected mixture,
+    then a segment on mix-2, which has a successor and so reads stale. ``first`` says
+    why the first has none. Returns the report's layout arguments."""
+    if first == "no successor":
+        add_mixture(world, "mix-early", ["shard-3"])  # rewritten, no successor registered
+        add_run(world, "W", [("W/seg-1", "mix-early"), ("W/seg-2", "mix-2")])
+        return []
+    add_shard(world, "xs/a", [("R2", 3)])
+    add_mixture(world, "mix-a", ["xs/a"])  # reads the fourth word
+    add_run(world, "W", [("W/seg-1", "mix-a"), ("W/seg-2", "mix-2")])
+    return ["--layout", "x=xs/"]
+
+
+@pytest.mark.parametrize("first", ["no successor", "fourth word"])
+def test_verify_names_no_later_segment_than_the_report_where_it_cannot_compare_one(
+        first, tmp_path, monkeypatch):
+    world = build_missing(monkeypatch, tmp_path, "random_seed", only_run="W")
+    try:
+        document = report_through_cli(world, *two_segment_run(world, first))
+        reported = exact(document, "W")
+        assert reported == phase_start("W/seg-1", 1)
+        made = verified(world, tmp_path, document)["W"]
+        assert (made["segment"], made["step"], made["basis"], made["step_comparison"]) == (
+            reported["segment"], reported["step"], reported["basis"], reported["step_comparison"])
+    finally:
+        world.store.close()
+
+
+@pytest.mark.parametrize("unknown, differs_at", [("W/seg-1", 3), ("W/seg-2", None)])
+def test_a_replayable_run_with_a_segment_that_cannot_be_compared_gets_its_phase_start(
+        unknown, differs_at, tmp_path, monkeypatch):
+    """The step comparison is replaced: the hand-built shards are too short for a
+    replay. Either a later segment reads differently after one that cannot be
+    compared, or the compared one reads the same and a later one cannot be."""
+    from waterwhite.rebuild import restart_exact
+
+    world = rb_kit.build(tmp_path / "w", successors=True)
+    try:
+        add_mixture(world, "mix-early", ["shard-3"])
+        first, second = (("mix-early", "mix-2") if unknown == "W/seg-1" else ("mix-2", "mix-early"))
+        add_run(world, "W", [("W/seg-1", first), ("W/seg-2", second)])
+        monkeypatch.setattr(restart_exact, "_first_difference", lambda *args: differs_at)
+        report = hand_report(world, [("mix-early", "rewrite", None),
+                                     ("mix-2", "rewrite", "successor of mix-2")])
+        caches = [{"run": "W", "segment": name, "mixture": mixture,
+                   "stale": None if name == unknown else True,
+                   "rebuilt": name != unknown,
+                   "corrected_mixture": None if name == unknown else "successor of mix-2"}
+                  for name, mixture in (("W/seg-1", first), ("W/seg-2", second))]
+        step = {"W/seg-1": 1, "W/seg-2": 3}[unknown]
+        assert restart_exact.exact_rerun_restarts(world.store, report, caches) == [{
+            "run": "W", "segment": unknown, "step": step, "basis": v.RESTART_BASIS_PHASE_START,
+            "step_comparison": v.STEP_COMPARISON_NOT_POSSIBLE}]
+    finally:
+        world.store.close()

@@ -1683,6 +1683,12 @@ the successors registered, holds every instance of the report and is certified.
   earliest stale segment of the run, `basis` is `RESTART_BASIS_PHASE_START` and
   `step_comparison` is `STEP_COMPARISON_NOT_POSSIBLE` (F7), and the replay is not
   tried. The report states the same segment, step and basis for that run.
+  A segment over a mixture that the report rewrites with no successor registered, or
+  that reads "clean, place not stated", has no corrected mixture and cannot be compared.
+  In a run that has a `restarts` entry it counts among the segments above: `verify`
+  names no later segment past it, and where no earlier segment reads differently,
+  `step` is the phase start of that segment, with the same `basis` and
+  `step_comparison` as for a run that is not replayable.
 
 The keys of Check 9's rows are keys of this document: `multisets`,
 `unresolved_records` and `differing_records`; `per_shard_digests`;
