@@ -1,6 +1,6 @@
 # Waterwhite
 
-Waterwhite is a free, open-source command-line tool for teams that train language models. When a data source has to be withdrawn, it tells you which of your files, tokenized shards, mixtures and checkpoints the source reaches, including what was derived from it through recorded steps such as translation, which records a rebuilt file can keep, and what has to be built again. It answers from evidence recorded about how those artifacts were made. It does not do the rebuilding itself.
+Waterwhite is a free, open-source command-line tool for teams that train language models. When a data source has to be withdrawn, it tells you three things: which of your files, tokenized shards, mixtures and checkpoints the source reaches, which records a rebuilt file can keep, and what has to be built again. That includes what was derived from the source through recorded steps, such as a translation. It answers from evidence recorded about how those artifacts were made. It does not do the rebuilding itself.
 
 ## A short example
 
