@@ -175,9 +175,11 @@ def count_lines(path: str | os.PathLike, hasher: ContentHasher | None = None) ->
     """How many lines ``read_lines`` gives for the file, without making each of them:
     the line feeds, and one more when bytes follow the last. A test holds the two
     equal."""
+    import numpy as np  # counts without holding the interpreter, so readers do not wait
+
     count, last = 0, LINE_FEED
     for chunk in _read_chunks(path, hasher):
-        count += chunk.count(LINE_FEED)
+        count += int(np.count_nonzero(np.frombuffer(chunk, np.uint8) == LINE_FEED[0]))
         last = chunk[-1:]
     return count + (last != LINE_FEED)
 
