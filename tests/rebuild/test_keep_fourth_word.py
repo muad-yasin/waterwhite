@@ -186,7 +186,7 @@ def test_a_replayable_run_whose_only_stale_segment_reads_the_word_is_given_the_p
     # second, on mix-1, is kept, and starts from the checkpoint W@2 registered after the first.
     # The shard of mix-2 loses its map, so mix-2 is unresolved and no mixture of the report is
     # rewritten: of W's mixtures the one that reads the word is the only one that may change.
-    # The runs E and Y read mix-2 and get a restart of their own (D-74 amended).
+    # The runs E and Y read mix-2 and get a restart of their own (docs/interfaces.md 7.1).
     world.delete_map("shard-3")
     add_shard(world, "xs/a", [("R2", 3)])
     add_mixture(world, "mix-a", ["xs/a"])
