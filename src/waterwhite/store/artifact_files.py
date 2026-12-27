@@ -85,14 +85,12 @@ class JsonlFile:
 def read_jsonl(path: str | os.PathLike) -> JsonlFile:
     """Line count and content digest of a JSONL file, taken in one read.
 
-    The lines are the lines of ``ids.split_lines``, the one definition the capture
+    The lines are the lines of ``ids.split_lines``, counted by ``ids.count_lines``, the one definition the capture
     wrappers use too, so the count a wrapper declares and the count the store
     finds are counts of the same thing. The digest is taken over the bytes the
     lines were split from and is the value of ``ids.file_digest``."""
     hasher = ids.ContentHasher()
-    count = 0
-    for _ in ids.read_lines(path, hasher):
-        count += 1
+    count = ids.count_lines(path, hasher)
     return JsonlFile(line_count=count, digest=hasher.hexdigest())
 
 

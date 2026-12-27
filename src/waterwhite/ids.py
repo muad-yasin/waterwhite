@@ -168,14 +168,26 @@ def read_lines(path: str | os.PathLike, hasher: ContentHasher | None = None) -> 
     its digest is the file's content digest: the file is digested and split in one
     read, and the two cannot come from different bytes."""
 
-    def chunks() -> Iterator[bytes]:
-        with open(path, "rb") as f:
-            while chunk := f.read(_READ_CHUNK):
-                if hasher is not None:
-                    hasher.update(chunk)
-                yield chunk
+    return split_lines(_read_chunks(path, hasher))
 
-    return split_lines(chunks())
+
+def count_lines(path: str | os.PathLike, hasher: ContentHasher | None = None) -> int:
+    """How many lines ``read_lines`` gives for the file, without making each of them:
+    the line feeds, and one more when bytes follow the last. A test holds the two
+    equal."""
+    count, last = 0, LINE_FEED
+    for chunk in _read_chunks(path, hasher):
+        count += chunk.count(LINE_FEED)
+        last = chunk[-1:]
+    return count + (last != LINE_FEED)
+
+
+def _read_chunks(path: str | os.PathLike, hasher: ContentHasher | None) -> Iterator[bytes]:
+    with open(path, "rb") as f:
+        while chunk := f.read(_READ_CHUNK):
+            if hasher is not None:
+                hasher.update(chunk)
+            yield chunk
 
 
 # --- Locators and occurrence keys (plan 3.1, "Occurrence") --------------------------
