@@ -34,7 +34,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TextIO
 
-from . import capture, coverage, extensions, join, normalise, rebuild, recovery, requests, tokenmap
+from . import capture, coverage, extensions, join, normalise, parquet, rebuild, recovery, requests, tokenmap
 from . import listing as listings
 from . import vocabulary as v
 from .errors import (EXIT_OK, InvalidRecord, NotAStore, Refused, StoreWrittenDuringQuery, UnsupportedSelector,
@@ -89,6 +89,18 @@ def build_parser() -> argparse.ArgumentParser:
                            "sampler type and sampler class; may be given more than once; given, "
                            "the store lists only the joins named; a join outside the shipped "
                            "list is refused")
+
+    ingest = add(commands, "ingest-parquet", _ingest_parquet,
+                 "convert a Parquet file to JSONL and ingest that as a member of a source")
+    ingest.add_argument("path", help="the Parquet file")
+    ingest.add_argument("--out", required=True, metavar="FILE",
+                        help="the JSONL file to write; it is the file the store registers")
+    ingest.add_argument("--source", required=True, help="the source's name")
+    ingest.add_argument("--member", required=True, help="the member's name")
+    ingest.add_argument("--revision", required=True, help="the revision of the source")
+    ingest.add_argument("--name", default=None, help="the artifact's name (default: the member's)")
+    ingest.add_argument("--column", default="text", metavar="NAME",
+                        help="the column that holds the text (default: text)")
 
     query = commands.add_parser("query", parents=[common], allow_abbrev=False,
                                 help="put a request to one artifact or to all",
@@ -350,6 +362,24 @@ def _init(args: argparse.Namespace) -> tuple[dict, str]:
             "verified_joins": [list(j) for j in store.verified_joins()],
         }
     return out, _plain(out)
+
+
+def _ingest_parquet(args: argparse.Namespace) -> tuple[dict, str]:
+    with Store.open(_store_path(args)) as store:
+        made = parquet.ingest_parquet(
+            store, args.path, args.out, source=args.source, member=args.member,
+            revision=args.revision, name=args.name, column=args.column)
+    out = {"artifact": made.artifact, "instance": made.instance, "source": args.source,
+           "member": args.member, "revision": args.revision, "records": made.records,
+           "null_rows": len(made.null_lines), "null_lines": made.null_lines_argument,
+           "output": made.output, "content_digest": made.content_digest,
+           "parquet_digest": made.parquet_digest, "note": made.note}
+    text = _plain(out)
+    if made.null_lines:
+        text += ("\nRows with no text (null) are unread lines: while they are, a recovery links "
+                 "nothing from a step that read this file. If they hold no record, say so yourself "
+                 f"with --holds-no-record {made.null_lines_argument}")
+    return out, text
 
 
 def _unchanged_since(store: Store, mark: tuple[int, int]) -> None:
@@ -1573,7 +1603,7 @@ def main(argv: Sequence[str] | None = None, *, stdout: TextIO | None = None,
         if run is None:
             command = getattr(args, "command", None)
             if not command:
-                raise UsageError("name a command: init, query, report, show, check, register-run, "
+                raise UsageError("name a command: init, ingest-parquet, query, report, show, check, register-run, "
                                  "replay, verify or recover")
             if command == "recover":
                 raise UsageError("name what to recover: recover file, shard, copy-step, "

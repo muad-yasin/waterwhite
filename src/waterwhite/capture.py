@@ -277,6 +277,22 @@ def _need_text(what: str, value: object) -> None:
 # --- The three capture points ----------------------------------------------------------
 
 
+def require_member_free(store, *, source: str, member: str, revision: str) -> None:
+    """Refuse an ingest of one file as ``member`` when a name is missing, or when the
+    member is registered under another source, revision or part kind."""
+    _need_text("the source name", source)
+    _need_text("the member name", member)
+    _need_text("the revision", revision)
+    held = store.member(member)
+    if held is not None and (held.source, held.revision, held.part_kind) != (source, revision, PART_FILE):
+        raise InvalidRecord(
+            f"the member {member!r} is registered already, under the source {held.source!r} "
+            f"at revision {held.revision!r} as a {held.part_kind}; an ingest under "
+            f"{source!r} at {revision!r} needs another member name",
+            member=member,
+        )
+
+
 def ingest_jsonl(
     store,
     path: PathLike,
@@ -309,14 +325,7 @@ def ingest_jsonl(
     # refuses the third when the member name is taken by another source, revision
     # or part kind. That is read here, before the first write, so that a refused
     # ingest leaves no file behind that no member covers.
-    held = store.member(member)
-    if held is not None and (held.source, held.revision, held.part_kind) != (source, revision, PART_FILE):
-        raise InvalidRecord(
-            f"the member {member!r} is registered already, under the source {held.source!r} "
-            f"at revision {held.revision!r} as a {held.part_kind}; an ingest under "
-            f"{source!r} at {revision!r} needs another member name",
-            member=member,
-        )
+    require_member_free(store, source=source, member=member, revision=revision)
     scan = scan_jsonl(path, normaliser=normaliser, text_field=text_field)
     if not allow_no_text:
         require_read(artifact_name, scan.unread, scan.read, text_field)

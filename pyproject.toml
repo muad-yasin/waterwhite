@@ -15,6 +15,8 @@ test = ["pytest>=8"]
 # Needed only to register a run read with the cyclic sampler that recorded its
 # shuffle digests: the join computes each epoch's shuffle as the sampler draws it.
 cyclic = ["torch"]
+# Needed only to convert a Parquet file (docs/parquet.md).
+parquet = ["pyarrow>=16"]
 
 [project.scripts]
 waterwhite = "waterwhite.cli:main"

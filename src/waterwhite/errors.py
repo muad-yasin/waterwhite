@@ -281,6 +281,13 @@ class TorchUnavailable(WriteRefused):
     name = "torch not available"
 
 
+class PyarrowUnavailable(WriteRefused):
+    """A Parquet file is to be converted and pyarrow, the optional dependency that reads
+    it, cannot be imported (docs/parquet.md). Nothing is written."""
+
+    name = "pyarrow not available"
+
+
 class UnknownNormaliser(WriteRefused):
     """A normaliser name that this build does not hold (plan 3.1, F8). A
     fingerprint is only taken in order to write a record, so the write that needed
