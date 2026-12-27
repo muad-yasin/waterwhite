@@ -728,6 +728,12 @@ The trace states of one segment are asked about once for all steps that differ i
 their number alone: a step whose state says nothing (traced, whole, no
 operator's note) is left out.
 
+Two things are left to the statements on purpose. Which artifacts a question
+reaches (the ancestor closure) is not computed from the columns: a closure
+computed wrongly would check less and say nothing. Condition (g) of a
+generation edge is a rule of the proof, so it is asked of each edge by the walk's
+own function and not worked out from columns.
+
 The reading is held in memory until the store is closed.
 
 ## The loud checks
