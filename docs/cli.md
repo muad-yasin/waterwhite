@@ -7,6 +7,7 @@ waterwhite <command> --store <file> [--format json|text] ...
 Code: `src/waterwhite/cli.py`. Tests: `tests/coverage/test_coverage_listing_cli.py`, `tests/coverage/test_show_maps_and_drops.py`,
 for `register-run` `tests/coverage/test_register_run_command.py`, for `show --trace` and
 `replay` `tests/coverage/test_show_trace_and_replay.py`,
+for `ingest-parquet` `tests/capture/test_parquet.py`,
 for `recover` `tests/tokenmap/test_cli_recover.py` and, for `report` and `verify`, the
 files of `tests/rebuild/`. The rules behind the
 answers are in `docs/coverage.md`, those behind `recover` in `docs/recovery.md`
@@ -131,6 +132,27 @@ nothing; a refusal names the job and the record and never a text. The in-process
 log establishes no bound whatever is compared. What the comparison shows is that each text
 given is the record its reference names; that the job was handed those texts is the team's
 statement, as it was at registration.
+
+## ingest-parquet
+
+```
+waterwhite ingest-parquet <file> --out FILE --source NAME --member NAME --revision REV
+        --store FILE [--name NAME] [--column NAME]
+```
+
+Writes one text column of a Parquet file (`--column`, default `text`) to the JSONL file
+`--out`, ingests that file as a member of the source, and writes a note beside it
+(`FILE.note.json`). The store holds the JSONL file, never the Parquet file.
+[docs/parquet.md](parquet.md) says what an answer then rests on, what a null does and what
+is refused. It needs pyarrow (`python -m pip install ".[parquet]"`).
+
+Output: `{"artifact", "instance", "source", "member", "revision", "records", "null_rows",
+"null_lines", "output", "content_digest", "parquet_digest", "note"}`. `null_lines` is null,
+or the lines written from a null in the form `--holds-no-record` takes (`A/r1:3,6`); the
+command makes no such statement. With `--format text` a sentence on those lines follows.
+
+A refusal exits 4 ("pyarrow not available", "input not read", "invalid record" or "write
+refused") and leaves no output and nothing in the store.
 
 ## query withdraw
 
@@ -664,7 +686,8 @@ arrays the run was trained on (plan 3.5, Check 2 (i)).
 nobody observed (plan 3.3, 5.4). It has five sub-commands. A run made without
 capture is recovered in this order: the files, then the copy steps and the
 sanitizer, then the shards and their maps. The source files are ingested from
-Python (`capture.ingest_jsonl`); the command line has no ingest.
+Python (`capture.ingest_jsonl`); the command line ingests Parquet files only
+(`ingest-parquet`).
 
 Every sub-command takes `--dry-run`: the store is opened read-only, the result is
 printed and nothing is written. An artifact is named by a registered name or by
@@ -1195,7 +1218,7 @@ after the output is printed is outside the command.
 ## Not built
 
 `extension` belongs to a later part of the tool. There is no command that ingests a
-source file or wraps a tokenizer run: those are calls of a pipeline
+JSONL source file or wraps a tokenizer run: those are calls of a pipeline
 (`capture.ingest_jsonl`, `tokenmap.tokenize_shard`). No command switches an extension:
 the switch is a setting of the store (`Store.set_setting`, `docs/store.md`). No
 command builds a repaired artifact: the team's own builder does, from the report.

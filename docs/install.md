@@ -15,6 +15,7 @@ This line, and the wheel built from the checkout, were run in a fresh virtual en
 Optional parts, each needed only for what it names:
 
 - `python -m pip install ".[cyclic]"` adds torch. It is needed only to register a run that was read with the cyclic sampler, whose shuffle the join computes.
+- `python -m pip install ".[parquet]"` adds pyarrow. It is needed only to convert a Parquet file (`docs/parquet.md`).
 - `python -m pip install ".[test]"` adds pytest.
 - The confined harness needs Linux and bubblewrap (`docs/confine.md`). The pipeline replica and the oracle need a Megatron environment built by `tools/setup_megatron_env.sh`. Neither is needed to record evidence with the capture calls or to ask a question of a store.
 
@@ -24,7 +25,7 @@ Optional parts, each needed only for what it names:
 waterwhite <command> --store <file> [--format json|text] ...
 ```
 
-The commands are `init`, `query`, `show`, `check`, `migrate`, `register-run`, `compare-hand-off`, `replay`, `recover`, `report` and `verify`. Every command prints one JSON document (or a few lines of text with `--format text`); an error prints one JSON object on standard error. `docs/cli.md` describes each command, its exit codes and the form of every error.
+The commands are `init`, `ingest-parquet`, `query`, `show`, `check`, `migrate`, `register-run`, `compare-hand-off`, `replay`, `recover`, `report` and `verify`. Every command prints one JSON document (or a few lines of text with `--format text`); an error prints one JSON object on standard error. `docs/cli.md` describes each command, its exit codes and the form of every error.
 
 `docs/quickstart.md` is one small path from an empty folder to an answer: make a store, record a tiny pipeline with the capture calls, check the store, and ask what a withdrawn record reaches. The commands it shows are run by a test and their output is compared with what the page states.
 

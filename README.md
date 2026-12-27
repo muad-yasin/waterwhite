@@ -56,14 +56,15 @@ The full statement, and everything that is not built or not checked, is in [docs
 
 It works with:
 
-- **JSONL files.** Your pipeline records them by calling the capture functions from Python. No command ingests a file.
+- **JSONL files.** Your pipeline records them by calling the capture functions from Python. No command ingests a JSONL file.
+- **Parquet source files, through a conversion.** `ingest-parquet` writes one text column to a JSONL file and ingests that; every answer is then about the converted file ([docs/parquet.md](docs/parquet.md)).
 - **Some steps that ran without those calls.** `recover` derives the links from the files left behind for copy steps (shuffle, chunk, merge), for tokenization, and for a cleaning step whose function is the store's normaliser. A generation step is not recovered.
 - **Tokenized shards in Megatron's `.bin` and `.idx` form**, and mixtures of them. A wrapper around your tokenizer run records which line each document came from.
 - **Training runs on Megatron `core_v0.20.0`**, read with its sequential or cyclic sampler. A run on another release or sampler gets no data-order trace, and its checkpoints answer "may contain".
 
 It does not:
 
-- read Parquet, or any input format other than JSONL and those shards;
+- take any input format other than JSONL, those shards and, converted to JSONL first, Parquet;
 - support other training frameworks;
 - ship ready connectors to pipeline tools, or a training wrapper: your training code writes the run record ([docs/interfaces.md](docs/interfaces.md), section 8.1);
 - carry out a repair: it rewrites no file, regenerates no record and trains nothing.

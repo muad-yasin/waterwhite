@@ -35,7 +35,7 @@ $ waterwhite init --store evidence.db --normaliser control-chars/1
 
 ## 2. Record the pipeline
 
-There is no command that ingests a file: a pipeline calls the capture functions where it reads a source
+There is no command that ingests a JSONL file: a pipeline calls the capture functions where it reads a source
 file and where a step writes one (docs/capture.md, section 2). The script below stands in for such a
 pipeline. It writes `A.jsonl`, ingests it as the source `A`, member `A/r1`, and registers
 `release.jsonl` with one stated copy edge per line: line 1 of the release came from line 1 of `A.jsonl`,
