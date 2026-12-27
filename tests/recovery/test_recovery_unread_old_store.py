@@ -153,3 +153,16 @@ def test_a_migration_that_stops_leaves_the_store_at_its_old_version(tmp_path, mo
     assert version == "5" and not tables & {"file_text", "weak_link"}
     Store.migrate(db)
     assert asked(db, "B")["answer"] == "may contain"
+
+
+def test_a_statement_clears_the_weak_link_and_the_answer_names_it(tmp_path, monkeypatch):
+    db = old_store(tmp_path, monkeypatch, [{"text": "only in B"}, "a line a tool wrote into the file"])
+    Store.migrate(db)
+    with Store.open(db) as store:
+        made = recovery.recover_copy_step(store, "release", ["A", "B"], step=STEP,
+                                          holds_no_record={"B": [2]})
+        assert made.weak_links_cleared == 1 and store.weak_link_count() == 0
+    answer = asked(db, "B")
+    assert answer["answer"] == "does not contain"
+    assert answer["scope"]["stated_no_record"][0]["lines"] == [2]
+    assert asked(db, "A")["answer"] == "contains"
