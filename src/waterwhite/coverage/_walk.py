@@ -31,8 +31,10 @@ and never lets a strong link to one source stand in for a weak link to another
 (Decision 3).
 
 Everything is read from the store on demand, one record at a time, and through
-the store's documented read methods only: this package runs no SQL of its own. See
-docs/coverage.md for what the walk reads per artifact.
+the store's documented read methods only: this package runs no SQL of its own. An
+artifact's records that every rule reads alike are judged once for their kind
+(``_kinds``), by the same ``occurrence`` and ``document``. See docs/coverage.md for
+what the walk reads per artifact.
 """
 
 from __future__ import annotations
@@ -45,7 +47,7 @@ from .. import extensions
 from .. import vocabulary as v
 from ..answers import Failing, Hop, LogEntry
 from ..errors import IntegrityFault, StoreWrittenDuringQuery
-from ..records import MapRow, OccurrenceRef
+from ..records import HarnessLog, MapRow, OccurrenceRef
 from ..requests import Withdrawal
 from ..store.views import Artifact, Binding, SourceLink, StoredEdge, said_of
 
@@ -248,9 +250,11 @@ class Session:
     """One walk: a store, a request, and what the walk has learned so far.
 
     A session can answer for many artifacts (a listing uses one): the verdict of a
-    shard that several mixtures hold is then computed once."""
+    shard that several mixtures hold is then computed once. With ``reference`` set it
+    reads and judges every record by itself: the walk that judging by kinds
+    (``_kinds``) is held against."""
 
-    def __init__(self, store, request: Withdrawal) -> None:
+    def __init__(self, store, request: Withdrawal, *, reference: bool = False) -> None:
         if not isinstance(request, Withdrawal):
             raise TypeError("a session takes a request expanded by waterwhite.requests")
         self.store = store
@@ -276,6 +280,14 @@ class Session:
         self._in_progress: set[str] = set()
         self._cycles: list[CycleMark] = []
         self._unread: list | None = None  # the files with unread lines, read when first asked for
+        # Records read alike are judged once. Not with the generating-model switch on:
+        # condition (h) depends on which checkpoints are being answered, and is walked
+        # record by record.
+        self.kinds = None
+        if not reference and not self.generating_model_on:
+            from ._kinds import Kinds
+
+            self.kinds = Kinds(self)
 
     def ensure_current(self) -> None:
         """Refuse when the store was written after this session began: what the walk
@@ -351,9 +363,12 @@ class Session:
                     f"{self.name(instance_id)} has no record of its own: its occurrence "
                     "record is missing",
                 )
-            edges = store.edges(instance_id)
-            has_edges = next(edges, None) is not None
-            edges.close()
+            if self.kinds is None:
+                edges = store.edges(instance_id)
+                has_edges = next(edges, None) is not None
+                edges.close()
+            else:  # the same answer without reading an edge of a large file first
+                has_edges = store.has_edges(instance_id)
             links = store.record_source_links(instance_id)
             record_links = next(links, None) is not None
             links.close()
@@ -668,17 +683,7 @@ class Session:
                 ))
             log = edge.harness_log
             assert log is not None
-            if log.job_name not in self.logs:
-                self.logs[log.job_name] = LogEntry(
-                    job=log.job_name, log_digest=log.log_digest, handed=len(log.handed),
-                    reads=len(log.reads),
-                    refused_attempts=tuple(
-                        r.outside_ref or (r.occurrence.key if r.occurrence is not None else "")
-                        for r in log.reads if r.refused
-                    ),
-                    model=log.model,
-                    harness=log.harness,
-                )
+            self.note_log(log)
             rests: set[str] = set()
             if self.generating_model_on:
                 # Condition (h), after (g): the bound is established and the log is in hand.
@@ -688,6 +693,20 @@ class Session:
             return _merge_clear((*results, *(s for _, s in handed)), generation=True, job=log.job_name,
                                 stated=rests)
         return _merge_clear((*results, *(s for _, s in handed)))
+
+    def note_log(self, log: HarnessLog) -> None:
+        """Keep what an answer lists of a job's log, once per job."""
+        if log.job_name not in self.logs:
+            self.logs[log.job_name] = LogEntry(
+                job=log.job_name, log_digest=log.log_digest, handed=len(log.handed),
+                reads=len(log.reads),
+                refused_attempts=tuple(
+                    r.outside_ref or (r.occurrence.key if r.occurrence is not None else "")
+                    for r in log.reads if r.refused
+                ),
+                model=log.model,
+                harness=log.harness,
+            )
 
     def _why_no_bound(self, edge: StoredEdge, where: str) -> str:
         log = edge.harness_log
@@ -899,8 +918,13 @@ class Session:
         self._shard_gates[instance_id] = gate
         return gate
 
-    def document(self, gate: ShardGate, row: MapRow) -> Status:
-        """The verdict on one document of a shard, through its map row."""
+    def document(
+        self, gate: ShardGate, row: MapRow,
+        status_of: Callable[[OccurrenceRef], Status] | None = None,
+    ) -> Status:
+        """The verdict on one document of a shard, through its map row. ``status_of``
+        gives the verdicts on the records the row names, ``occurrence`` when not said."""
+        status_of = status_of or self.occurrence
         binding = gate.binding
         assert binding is not None
         ref = OccurrenceRef(gate.instance_id, f"D{row.ordinal}")
@@ -924,12 +948,12 @@ class Session:
                 f"{binding.verification!r}",
             ))
         if row.label == v.CANDIDATES:
-            return self._twins(ref, hop, [self.occurrence(c) for c in row.candidates])
+            return self._twins(ref, hop, [status_of(c) for c in row.candidates])
         if row.parent is None:
             return Status(MAY, failing=self._fail(
                 v.NAMES_MISSING_ORIGIN, v.CONDITION_A, ref, f"the map row of {where} names no record",
             ))
-        status = self.occurrence(row.parent)
+        status = status_of(row.parent)
         if status.verdict == HOLDS:
             return replace(status, chain=(hop,) + status.chain)
         return status
@@ -990,8 +1014,11 @@ class Session:
         if self.store.binding(artifact.instance_id) is None:
             return Outcome(NOT_COVERED, reason=v.REASON_RECORD_MISSING)
         tally = Tally()
-        for occurrence in self.store.occurrences(artifact.instance_id):
-            tally.add(self.occurrence(occurrence.ref))
+        statuses = None if self.kinds is None else self.kinds.records(artifact.instance_id)
+        if statuses is None:
+            statuses = (self.occurrence(o.ref) for o in self.store.occurrences(artifact.instance_id))
+        for status in statuses:
+            tally.add(status)
         return tally.outcome()
 
     def _shard(self, artifact: Artifact) -> Outcome:
@@ -1001,8 +1028,14 @@ class Session:
             return Outcome(NOT_COVERED, reason=v.REASON_RECORD_MISSING)
         tally = Tally()
         tally.fail(gate.label)
-        for row in self.store.map_rows(artifact.instance_id):
-            tally.add(self.document(gate, row))
+        rows = None if self.kinds is None else self.kinds.rows(gate)
+        if rows is None:
+            statuses = (self.document(gate, row) for row in self.store.map_rows(artifact.instance_id))
+        else:
+            judge = self.kinds.documents()
+            statuses = (judge(gate, ordinal) for ordinal in rows)
+        for status in statuses:
+            tally.add(status)
         return tally.outcome()
 
     def _mixture(self, artifact: Artifact) -> Outcome:

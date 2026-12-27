@@ -70,9 +70,12 @@ class _Order:
         contain" always carries its link (``_walk.Status`` refuses one without)."""
         if failing is None:
             return
-        key = (segment_position, step, cause)
-        if self.key is None or key < self.key:
-            self.key, self.failing = key, failing
+        if self.takes(segment_position, step, cause):
+            self.key, self.failing = (segment_position, step, cause), failing
+
+    def takes(self, segment_position: int, step: float, cause: int) -> bool:
+        """Whether a link at this place would replace the one held."""
+        return self.key is None or (segment_position, step, cause) < self.key
 
 
 def _steps_not_registered(part: HistorySegment, first_launched: int | None) -> list[tuple[int, str]]:
@@ -146,8 +149,8 @@ def _no_usable_trace(segment) -> str | None:
     return None
 
 
-def _open_steps(store, traces: "_Traces", segment, part: HistorySegment, upto: int
-                ) -> tuple[list[tuple[int, str]], dict[int, tuple[int, int]]]:
+def _open_steps(store, traces: "_Traces", segment, part: HistorySegment, upto: int,
+                states=None) -> tuple[list[tuple[int, str]], dict[int, tuple[int, int]]]:
     """Condition 2.2(e) for the part of a segment up to ``upto``: every step that is
     not registered, has no trace, has a sample with an uncovered range, or is lowered
     by the operator's note, each with its reason in words, in step order; and the
@@ -155,7 +158,9 @@ def _open_steps(store, traces: "_Traces", segment, part: HistorySegment, upto: i
     notes: dict[int, tuple[int, int]] = {}
     first_launched = min((launch.first_step for launch in segment.launches), default=None)
     open_steps = _steps_not_registered(part, first_launched)
-    for state in store.trace_states(part.segment, upto_step=upto):
+    if states is None:
+        states = store.trace_states(part.segment, upto_step=upto)
+    for state in states:
         why = None
         if not state.traced:
             why = "the step has no trace"
@@ -234,7 +239,9 @@ def _first_covered_read(store, traces: _Traces, segment: str, document, upto: in
 def checkpoint_outcome(walk: Session, artifact: Artifact) -> Outcome:
     store = walk.store
     mark = store.checkpoint(artifact.instance_id)
-    if mark is None or store.segment(mark.segment) is None:
+    # No answer is read from the steps a segment lists: the history gives the steps.
+    marked = None if mark is None else store.segment(mark.segment, with_steps=False)
+    if marked is None:
         # Its own record, the run segment, is missing (plan 2.4).
         return Outcome(NOT_COVERED, reason=v.REASON_RECORD_MISSING)
     history = store.checkpoint_history(artifact.instance_id)
@@ -274,9 +281,15 @@ def checkpoint_outcome(walk: Session, artifact: Artifact) -> Outcome:
             )
         first.see(-1, 0, _ANCESTOR, missing)
 
+    # Judged by kinds, a document's verdict may be that of another document of its
+    # kind: whenever this one's chain or failing link could be named, it is judged
+    # by itself.
+    kinds = walk.kinds
+    judge = None if kinds is None else kinds.documents()
+
     last = len(history.segments) - 1
     for index, part in enumerate(history.segments):
-        segment = store.segment(part.segment)
+        segment = marked if part.segment == marked.name else store.segment(part.segment, with_steps=False)
         assert segment is not None
         if segment.run not in runs:
             runs.append(segment.run)
@@ -323,7 +336,14 @@ def checkpoint_outcome(walk: Session, artifact: Artifact) -> Outcome:
             continue
 
         # Condition 2.2(e): every step registered, traced, and whole.
-        open_steps, notes = _open_steps(store, traces, segment, part, upto)
+        states = documents = None
+        ordered = False  # no hit of a document lies below its first step
+        if kinds is not None:  # read at the same time, ahead of where they are used
+            also, take = kinds.ahead()
+            states, documents, ordered, ahead = store.read_history_part(
+                part.segment, part.steps, upto, also)
+            take(ahead)
+        open_steps, notes = _open_steps(store, traces, segment, part, upto, states)
         for step, why in open_steps:
             untraced.append((part.segment, step))
             first.see(index, step, _UNTRACED, Failing(
@@ -364,7 +384,9 @@ def checkpoint_outcome(walk: Session, artifact: Artifact) -> Outcome:
         snapshot = {entry.position: entry for entry in store.mixture_shards(mixture)}
 
         # Every document a traced step of this part of the history read.
-        for document in store.trace_documents(part.segment, upto_step=upto):
+        if documents is None:
+            documents = store.trace_documents(part.segment, upto_step=upto)
+        for document in documents:
             walked += 1
             at = document.first_step
             entry = snapshot.get(document.shard_position)
@@ -381,8 +403,11 @@ def checkpoint_outcome(walk: Session, artifact: Artifact) -> Outcome:
                 first.see(index, at, _RECORD, gate.missing)
                 continue
             first.see(index, at, _RECORD, gate.label)
-            row = store.map_row(entry.shard_instance_id, document.ordinal)
-            if row is None:
+            rows = None if kinds is None else kinds.rows(gate)
+            row = None
+            if rows is None:
+                row = store.map_row(entry.shard_instance_id, document.ordinal)
+            if row is None and (rows is None or document.ordinal not in rows):
                 first.see(index, at, _RECORD, Failing(
                     names=v.NAMES_MISSING_ORIGIN, condition=v.CONDITION_A,
                     artifact=walk.name(entry.shard_instance_id), instance=entry.shard_instance_id,
@@ -391,8 +416,16 @@ def checkpoint_outcome(walk: Session, artifact: Artifact) -> Outcome:
                          f"{walk.name(entry.shard_instance_id)}, which its map does not hold",
                 ))
                 continue
-            status = walk.document(gate, row)
+            status = walk.document(gate, row) if rows is None else judge(gate, document.ordinal)
             if status.verdict == HOLDS:
+                if rows is not None:
+                    # Its rows are read only when the read could change the answer: no
+                    # first exposure yet, a lower step than it, or the first read of a
+                    # document past a generation edge.
+                    if (ordered and exposure is not None and (index, at) >= exposure[:2]
+                            and (holds_generation or not status.generation)):
+                        continue
+                    status = walk.document(gate, store.map_row(entry.shard_instance_id, document.ordinal))
                 read = _first_covered_read(store, traces, part.segment, document, upto, notes)
                 if read == NO_ROWS:
                     # The same answer as an ordinal the map does not hold: the step read a
@@ -412,6 +445,10 @@ def checkpoint_outcome(walk: Session, artifact: Artifact) -> Outcome:
                 if exposure is None or (index, read[0]) < exposure[:2]:
                     exposure = (index, read[0], part.segment, read[1], status.chain)
             elif status.verdict == MAY:
+                if rows is not None:
+                    if not first.takes(index, at, _RECORD):
+                        continue
+                    status = walk.document(gate, store.map_row(entry.shard_instance_id, document.ordinal))
                 first.see(index, at, _RECORD, status.failing)
             else:
                 clear_generation = clear_generation or status.generation
