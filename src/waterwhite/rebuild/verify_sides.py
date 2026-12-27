@@ -257,26 +257,31 @@ def _side(sides: Mapping | None, which: str) -> dict:
 # --- The multiset of (fingerprint, multiplicity) ------------------------------------------
 
 
-def _read_multiset(store, path: Path, text_field: str) -> tuple[Counter, dict, int]:
-    """Stream one JSONL file once: the multiset of the lines' fingerprints (a line
-    that holds no text has none), where each fingerprint's lines are, and the number
-    of lines. The fingerprint is the tool's own, of the text after the store's
-    normaliser, as the lines of a registered file have it."""
+def _read_multiset(store, path: Path, text_field: str) -> tuple[Counter, dict, int, int]:
+    """Stream one JSONL file once: the multiset of the lines' fingerprints (a blank
+    line, or one with an empty text, has none), where each fingerprint's lines are,
+    the number of lines, and the number of lines that were not read: not blank and
+    with no text, so they could hold any text and are in no multiset. The fingerprint
+    is the tool's own, of the text after the store's normaliser, as the lines of a
+    registered file have it."""
     function = normalise.get(store.normaliser)
     counts: Counter = Counter()
     where: dict = {}
-    number = 0
+    number = unread = 0
     for raw in ids.read_lines(path):
         number += 1
         text = capture.line_text(raw, text_field)
         fingerprint = None
+        if text is None and raw.strip():
+            unread += 1
+            continue
         if text is not None:
             normalised = function(text)
             if normalised:
                 fingerprint = ids.fingerprint(normalised)
         counts[fingerprint] += 1
         where.setdefault(fingerprint, []).append(number)
-    return counts, where, number
+    return counts, where, number, unread
 
 
 def _fingerprint_text(fingerprint: bytes | None) -> str | None:
@@ -285,8 +290,8 @@ def _fingerprint_text(fingerprint: bytes | None) -> str | None:
 
 def _compare_files(store, name: str, repaired: Path, reference: Path, text_field: str):
     """The release entry and the differences of one JSONL file named on both sides."""
-    held, where, lines = _read_multiset(store, repaired, text_field)
-    wanted, _, reference_lines = _read_multiset(store, reference, text_field)
+    held, where, lines, unread = _read_multiset(store, repaired, text_field)
+    wanted, _, reference_lines, reference_unread = _read_multiset(store, reference, text_field)
     differences = []
     for fingerprint in held.keys() | wanted.keys():
         if held[fingerprint] == wanted[fingerprint]:
@@ -298,8 +303,15 @@ def _compare_files(store, name: str, repaired: Path, reference: Path, text_field
         })
     differences.sort(key=lambda d: (d["artifact"], min(
         (int(loc[1:]) for loc in d["locators"]), default=1 << 62), d["fingerprint"] or ""))
-    entry = {"artifact": name, "repaired": lines, "reference": reference_lines,
-             "equal": not differences}
+    # A line that was not read is never "equal": where the lines that were read agree,
+    # the file is not compared; where they differ, it differs as before.
+    equal = not differences
+    if unread or reference_unread:
+        equal = None if equal else False
+        differences.append(_one_sided(name, "neither", (
+            f"not compared: {unread} lines of the repaired file and {reference_unread} of the "
+            f"reference file give no text in the field {text_field!r}")))
+    entry = {"artifact": name, "repaired": lines, "reference": reference_lines, "equal": equal}
     return entry, differences
 
 
@@ -544,8 +556,10 @@ def verify(store, report: Mapping, *, sides: Mapping | None = None, base=None,
         multisets = v.SIDES_NOT_CLAIMED
     elif not releases:
         multisets = v.SIDES_NOT_COMPARED
-    elif not all(r["equal"] for r in releases):
+    elif any(r["equal"] is False for r in releases):
         multisets = v.SIDES_DIFFER
+    elif any(r["equal"] is None for r in releases):
+        multisets = v.SIDES_NOT_COMPARED
     else:
         multisets = v.SIDES_NOT_COMPARED if lacking[v.KIND_JSONL] or uncompared else v.SIDES_EQUAL
     if mode != v.BUILD_SEEDED or not compared_shards:

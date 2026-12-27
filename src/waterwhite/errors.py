@@ -262,6 +262,15 @@ class InvalidRecord(WriteRefused):
     name = "invalid record"
 
 
+class InputNotRead(WriteRefused):
+    """A file with lines that are not blank and not one text in the field that is read:
+    almost always the wrong text field. Such a file could hold any text, so it is neither
+    registered nor used as an input of a recovered step (docs/recovery.md, "Lines that
+    cannot be read")."""
+
+    name = "input not read"
+
+
 class TorchUnavailable(WriteRefused):
     """A run read with the cyclic sampler is registered and the tool cannot import
     torch to compute its shuffle (plan 3.5: the join calls

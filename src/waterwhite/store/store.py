@@ -1169,6 +1169,7 @@ class Store(IntegrityMixin):
         drops: Sequence[DropRecord] = (),
         declared_count: int,
         declared_digest: str,
+        text_read: tuple[str, int] | None = None,
     ) -> str:
         """Register a JSONL artifact with its occurrences, edges and drops, in one
         transaction, and return its instance id.
@@ -1309,10 +1310,33 @@ class Store(IntegrityMixin):
                     ),
                 ),
             )
+            conn.execute(
+                "INSERT INTO file_text (artifact_id, text_field, unread) VALUES (?, ?, ?)",
+                (artifact_id, *self._text_read(file, text_read, fingerprints)),
+            )
             resolver.forget(instance)
             self._write_edges(conn, resolver, instance, edges)
             self._write_drops(conn, drop_rows)
         return instance
+
+    @staticmethod
+    def _text_read(
+        file: Path, given: tuple[str, int] | None, fingerprints: list
+    ) -> tuple[str | None, int]:
+        """What ``file_text`` holds of a file being registered. The capture functions say
+        which field they read and how many lines gave nothing. A caller that does not say
+        gets the careful count: every line without a fingerprint that is not blank."""
+        if given is not None:
+            field, unread = given
+            _need(_is_text(field) and _is_int(unread) and unread >= 0,
+                  "what was read of a file is (text field, unread lines)")
+            return field, unread
+        if None not in fingerprints:
+            return None, 0
+        return None, sum(
+            1 for fingerprint, raw in zip(fingerprints, ids.read_lines(file))
+            if fingerprint is None and raw.strip()
+        )
 
     def _same_registration(
         self,
@@ -1400,12 +1424,14 @@ class Store(IntegrityMixin):
                 instance=instance, locator=locator,
             )
 
-    def add_recovered_edges(self, instance_id: str, edges: Sequence[EdgeRecord]) -> None:
+    def add_recovered_edges(self, instance_id: str, edges: Sequence[EdgeRecord]) -> int:
         """Add edges derived after registration (plan 3.3). They never change an
         instance id, so none may be "stated", and their parents need not lie in
         the inputs of the artifact's step: a recovered edge may name any
         registered record (DECISIONS.md D-15). A child that has an edge keeps it:
-        an equal edge is passed over, another one is refused."""
+        an equal edge is passed over, another one is refused. The one exception is a
+        link held weak (schema_6.sql): a derived edge handed for that child takes its
+        place, equal or not. Returns how many weak links the call cleared."""
         edges = tuple(edges)
         children: set[str] = set()
         for edge in edges:
@@ -1424,10 +1450,21 @@ class Store(IntegrityMixin):
             resolver = OccurrenceResolver(conn)
             self._check_edges_against_store(conn, resolver, edges, None, 0)
             fresh = []
+            cleared = 0
             for edge in edges:
                 ref = OccurrenceRef(instance_id, edge.child_locator)
                 _need(resolver.find(instance_id, edge.child_locator) is not None,
                       f"edge of {ref.key}: the child is not a record of the store")
+                if (edge.derivation in (v.DERIVED_FINGERPRINT, v.DERIVED_FUNCTION)
+                        and edge.verification == v.VERIFIED_PASSED and self.is_weak_link(ref)):
+                    child = resolver.find(instance_id, edge.child_locator)
+                    conn.execute("DELETE FROM edge_input WHERE edge_id IN "
+                                 "(SELECT edge_id FROM edge WHERE child_id = ?)", (child,))
+                    conn.execute("DELETE FROM edge WHERE child_id = ?", (child,))
+                    conn.execute("DELETE FROM weak_link WHERE occurrence_id = ?", (child,))
+                    cleared += 1
+                    fresh.append(edge)
+                    continue
                 stored = self.edge_of(ref)
                 if stored is None:
                     fresh.append(edge)
@@ -1436,6 +1473,7 @@ class Store(IntegrityMixin):
                       f"{ref.key} already has an edge ({stored.derivation}); it is not replaced",
                       child=ref.key)
             self._write_edges(conn, resolver, instance_id, fresh)
+        return cleared
 
     @staticmethod
     def _same_edge(stored: StoredEdge, edge: EdgeRecord) -> bool:

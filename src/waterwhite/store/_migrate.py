@@ -25,7 +25,7 @@ from importlib import resources
 
 from ..errors import CacheDigestConflict, WriteRefused
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 def schema_sql(name: str = "schema.sql") -> str:
@@ -99,8 +99,16 @@ def _step_5(conn: sqlite3.Connection) -> None:
         conn.execute(statement)
 
 
+def _step_6(conn: sqlite3.Connection) -> None:
+    """What was read of each JSONL file, and the recovered links that are held weak
+    (``schema_6.sql``). The files that hold a line without a fingerprint are read again."""
+    from ._unread import step_6  # reads files through capture, which the other steps do not need
+
+    step_6(conn, split_statements(schema_sql("schema_6.sql")))
+
+
 # version reached -> the step that reaches it from the version before
-STEPS = {1: _step_1, 2: _step_2, 3: _step_3, 4: _step_4, 5: _step_5}
+STEPS = {1: _step_1, 2: _step_2, 3: _step_3, 4: _step_4, 5: _step_5, 6: _step_6}
 
 
 def apply_step(conn: sqlite3.Connection, version: int) -> None:

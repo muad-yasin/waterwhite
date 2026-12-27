@@ -47,7 +47,7 @@ from ..answers import Failing, Hop, LogEntry
 from ..errors import IntegrityFault, StoreWrittenDuringQuery
 from ..records import MapRow, OccurrenceRef
 from ..requests import Withdrawal
-from ..store.views import Artifact, Binding, SourceLink, StoredEdge
+from ..store.views import Artifact, Binding, SourceLink, StoredEdge, said_of
 
 CLEAR = 0
 MAY = 1
@@ -148,6 +148,7 @@ class FileFacts:
     has_edges: bool
     file_links: tuple[SourceLink, ...]
     record_links: bool
+    has_weak: bool = False
 
 
 @dataclass(frozen=True)
@@ -259,6 +260,7 @@ class Session:
         # A record or an artifact whose computation met a cycle is kept out of the caches.
         self._in_progress: set[str] = set()
         self._cycles: list[CycleMark] = []
+        self._unread: list | None = None  # the files with unread lines, read when first asked for
 
     def ensure_current(self) -> None:
         """Refuse when the store was written after this session began: what the walk
@@ -347,6 +349,7 @@ class Session:
                 has_edges=has_edges,
                 file_links=store.file_source_links(instance_id),
                 record_links=record_links,
+                has_weak=has_edges and store.has_weak_links(instance_id),
             )
             self._facts[instance_id] = facts
         return facts
@@ -434,7 +437,10 @@ class Session:
         # The record's edge to its parents.
         edge = store.edge_of(ref) if facts.has_edges else None
         if edge is not None:
-            found.append((yield from self._edge(ref, edge)))
+            if facts.has_weak and store.is_weak_link(ref):
+                found.append(self._weak(ref))
+            else:
+                found.append((yield from self._edge(ref, edge)))
 
         # Links to a member with no parent record behind them. Each is read for what
         # it says about the requested source only (Decision 3).
@@ -461,9 +467,30 @@ class Session:
             return Status(MAY, failing=self._fail(
                 v.NAMES_MISSING_ORIGIN, v.CONDITION_A, ref,
                 f"{self.name(ref.instance_id)}:{ref.locator} has no recorded origin: no edge and "
-                f"no ingested revision{beside}",
+                f"no ingested revision{beside}{self._unread_beside(ref)}",
             ))
         return _merge_clear(found)
+
+    def _unread_beside(self, ref: OccurrenceRef) -> str:
+        """The files whose unread lines may be why a record has no link: no recovery
+        links a record while a named input holds such a line (docs/recovery.md)."""
+        if self._unread is None:
+            self._unread = self.store.unread_files()
+        others = [file for file in self._unread if file.instance_id != ref.instance_id]
+        if not others:
+            return ""
+        return f"; lines were not read in {said_of(others)}"
+
+    def _weak(self, ref: OccurrenceRef) -> Status:
+        """A recovered link held weak since a migration shows nothing, for the request
+        or against it (schema_6.sql)."""
+        where = f"{self.name(ref.instance_id)}:{ref.locator}"
+        return Status(MAY, failing=self._fail(
+            v.NAMES_LEVEL_TOO_WEAK, v.CONDITION_B, ref,
+            f"the link of {where} was recovered before lines that cannot be read were counted"
+            f"{self._unread_beside(ref)}; run the recovery of "
+            f"{self.name(ref.instance_id)} again with every input read in full",
+        ))
 
     # ------------------------------------------------------------------------------
     # An edge (plan 3.1, 3.2, 3.3)

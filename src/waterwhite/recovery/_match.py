@@ -18,6 +18,11 @@ The rule (plan 3.1 "Fingerprint", 3.2, 3.3 "Copy steps"):
 
 Only the files the caller names are looked at. Nothing is searched by similarity
 and the rest of the store is not searched at all (plan L5).
+
+All of this holds only for inputs read in full. A line of a named input that is not
+blank and gave no text could hold any text, so while there is one no record gets an
+edge: the run reports the lines, and writes nothing that a later run with the file
+repaired could not correct.
 """
 
 from __future__ import annotations
@@ -25,7 +30,7 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 
-from .. import ids
+from .. import capture, ids
 from .. import vocabulary as v
 from ..errors import MapCountMismatch
 from ..records import EdgeInput, EdgeRecord, OccurrenceRef, StepRef
@@ -36,6 +41,20 @@ def same_text(later: str, candidate: str) -> bool:
     """The direct comparison of plan 3.1: the two normalised texts themselves. This
     is what tells a real match from two texts that share a fingerprint."""
     return later == candidate
+
+
+@dataclass(frozen=True)
+class UnreadInput:
+    """An input with lines that were not read: how many, and the first of them."""
+
+    name: str
+    count: int
+    lines: tuple[int, ...]
+
+    def said(self) -> str:
+        one = self.count == 1
+        numbers = ", ".join(str(n) for n in self.lines) + (", ..." if self.count > len(self.lines) else "")
+        return f"{self.name} ({self.count} {'line' if one else 'lines'}: {'line' if one else 'lines'} {numbers})"
 
 
 @dataclass
@@ -52,6 +71,7 @@ class Matched:
     surplus: int = 0
     collisions_rejected: int = 0
     named: set[tuple[int, int]] = field(default_factory=set)
+    unread: tuple[UnreadInput, ...] = ()
 
 
 def stored_fingerprints(store, file: RegisteredFile) -> list[bytes | None]:
@@ -66,6 +86,42 @@ def stored_fingerprints(store, file: RegisteredFile) -> list[bytes | None]:
             )
         found.append(occurrence.fingerprint)
     return found
+
+
+def unread_lines(store, file: RegisteredFile, logged: Collection[int]) -> UnreadInput | None:
+    """The lines of one input that were not read, leaving out those the step's own log
+    names as skipped. The store keeps no fingerprint for a line with no text, whatever
+    the reason, so those lines are read from the file. An input with such lines and not
+    one text is refused (``InputNotRead``)."""
+    fingerprints = stored_fingerprints(store, file)
+    if None not in fingerprints:
+        return None
+    count, first, read = 0, [], 0
+    number = 0
+    for raw in file.stream():
+        number += 1
+        if number > len(fingerprints):
+            break
+        if fingerprints[number - 1] is not None:
+            read += 1
+            continue
+        if file.record(raw, number)[1] is not None:
+            raise file.stored_fingerprint_differs(number)
+        if file.gives_text(raw):
+            read += 1
+        elif raw.strip() and number not in logged:
+            count += 1
+            if len(first) < 5:
+                first.append(number)
+    if number != len(fingerprints):
+        file.verify_digest()
+        raise MapCountMismatch(
+            f"{file.name}: the file has not the {len(fingerprints)} lines the store holds "
+            "records for",
+            artifact=file.name,
+        )
+    capture.require_read(file.name, count, read, file.text_field)
+    return UnreadInput(file.name, count, tuple(first)) if count else None
 
 
 def _lookup(
@@ -136,6 +192,10 @@ def match_records(
     table = _lookup(store, earlier, wanted, frozenset(excluded))
 
     found = Matched()
+    found.unread = tuple(
+        item for index, file in enumerate(earlier)
+        if (item := unread_lines(store, file, {line for i, line in excluded if i == index}))
+    )
     copies: dict[tuple[int, int], tuple[int, int]] = {}
     matched: list[tuple[int, tuple[tuple[int, int], ...]]] = []
     for raw in later.stream():
@@ -179,6 +239,10 @@ def match_records(
         if held > parents:
             # More copies than the named inputs hold: an input nobody named.
             found.surplus += 1
+            found.no_edge += 1
+            continue
+        if found.unread:
+            # A line that was not read may hold this text: the candidates are not complete.
             found.no_edge += 1
             continue
         if parents == 1:

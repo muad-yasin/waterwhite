@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING
 
 from . import ids, normalise
 from . import vocabulary as v
-from .errors import InvalidRecord
+from .errors import InputNotRead, InvalidRecord
 from .ids import file_digest, line_locator, ordinal_locator, param_digest, shard_digest
 from .records import (
     OWN_ARTIFACT,
@@ -177,6 +177,20 @@ class FileScan:
     count: int
     digest: str
     occurrences: tuple[OccurrenceRecord, ...]
+    text_field: str
+    unread: int  # lines that are not blank and gave no text in the field
+    read: int  # lines that gave a text, an empty one included
+
+
+def require_read(name: str, unread: int, read: int, text_field: str) -> None:
+    """Refuse a file with lines that are not blank and not one text (``InputNotRead``)."""
+    if unread and not read:
+        lines = "1 line that is" if unread == 1 else f"{unread} lines that are"
+        raise InputNotRead(
+            f"{name} has {lines} not blank and not one text in the field {text_field!r}; "
+            "check the text field (--text-field)",
+            file=name, unread=unread, text_field=text_field,
+        )
 
 
 def line_text(raw: bytes, text_field: str = "text") -> str | None:
@@ -213,12 +227,15 @@ def scan_jsonl(path: PathLike, *, normaliser: str, text_field: str = "text") -> 
     function = normalise.get(normaliser)
     hasher = ids.ContentHasher()
     occurrences: list[OccurrenceRecord] = []
-    number = 0
+    number = unread = read = 0
     for raw in ids.read_lines(path, hasher):
         number += 1
         text = line_text(raw, text_field)
         fingerprint = None
-        if text is not None:
+        if text is None:
+            unread += bool(raw.strip())
+        else:
+            read += 1
             normalised = function(text)
             if normalised:
                 try:
@@ -231,7 +248,8 @@ def scan_jsonl(path: PathLike, *, normaliser: str, text_field: str = "text") -> 
                         line=number,
                     ) from None
         occurrences.append(OccurrenceRecord(ids.line_locator(number), fingerprint))
-    return FileScan(count=number, digest=hasher.hexdigest(), occurrences=tuple(occurrences))
+    return FileScan(count=number, digest=hasher.hexdigest(), occurrences=tuple(occurrences),
+                    text_field=text_field, unread=unread, read=read)
 
 
 def store_normaliser(store: object) -> str:
@@ -268,6 +286,7 @@ def ingest_jsonl(
     revision: str,
     name: str | None = None,
     text_field: str = "text",
+    allow_no_text: bool = False,
 ) -> str:
     """Observed ingest of one file of a source revision (plan 3.3 "Ingest").
 
@@ -276,7 +295,10 @@ def ingest_jsonl(
     source and the member (one part: the whole file) and returns the instance id,
     which is ``ids.ingest_instance_id`` of the content digest and the member name.
     A member name that is taken by another source, revision or part kind is
-    refused before anything is written."""
+    refused before anything is written.
+
+    A file with lines that are not blank and not one text is refused (``InputNotRead``)
+    unless ``allow_no_text`` says it is meant; its lines then count as not read."""
     _need_text("the source name", source)
     _need_text("the member name", member)
     _need_text("the revision", revision)
@@ -296,6 +318,8 @@ def ingest_jsonl(
             member=member,
         )
     scan = scan_jsonl(path, normaliser=normaliser, text_field=text_field)
+    if not allow_no_text:
+        require_read(artifact_name, scan.unread, scan.read, text_field)
     instance = store.register_jsonl(
         path,
         name=artifact_name,
@@ -308,6 +332,7 @@ def ingest_jsonl(
         drops=(),
         declared_count=scan.count,
         declared_digest=scan.digest,
+        text_read=(text_field, scan.unread),
     )
     _same_ingest_id(instance, scan.digest, member)
     store.add_source(source)
@@ -326,6 +351,7 @@ def record_jsonl(
     edges: Sequence[EdgeRecord],
     drops: Sequence[DropRecord] = (),
     text_field: str = "text",
+    allow_no_text: bool = False,
 ) -> str:
     """Register a file a step wrote, with the edges and drops the step stated.
 
@@ -333,7 +359,8 @@ def record_jsonl(
     occurrences, and are declared to the store, which reads the file itself and
     refuses the write when the file no longer matches. ``inputs`` are the instance
     ids of the step's input artifacts, in the step's order. Returns the instance id
-    the store computed (plan 3.1, Decision 29)."""
+    the store computed (plan 3.1, Decision 29). A file with lines that are not blank
+    and not one text is refused (``InputNotRead``) unless ``allow_no_text`` is given."""
     if role not in (v.ROLE_INTERMEDIATE, v.ROLE_RELEASE):
         raise InvalidRecord(
             f"a file a step wrote has the role {v.ROLE_INTERMEDIATE!r} or "
@@ -348,6 +375,8 @@ def record_jsonl(
     for item in inputs:
         _need_text("an input's instance id", item)
     scan = scan_jsonl(path, normaliser=store_normaliser(store), text_field=text_field)
+    if not allow_no_text:
+        require_read(name, scan.unread, scan.read, text_field)
     edges, drops = tuple(edges), tuple(drops)
     _check_edges(edges, scan.count)
     _check_drops(drops)
@@ -363,6 +392,7 @@ def record_jsonl(
         drops=drops,
         declared_count=scan.count,
         declared_digest=scan.digest,
+        text_read=(text_field, scan.unread),
     )
 
 
@@ -416,6 +446,7 @@ def import_jsonl(
         drops=(),
         declared_count=scan.count,
         declared_digest=scan.digest,
+        text_read=(text_field, scan.unread),
     )
     _same_ingest_id(instance, scan.digest, member_name)
     if file_family is not None:

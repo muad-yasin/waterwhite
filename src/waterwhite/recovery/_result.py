@@ -33,6 +33,11 @@ class RecoveryResult:
       often than the named inputs do: the count shows an input nobody named, so
       no copy of such a text is given a parent.
 
+    ``unread_input_lines`` counts the lines of the inputs that are not blank and gave
+    no text. While there is one, no record is linked (``no_edge``) and ``reason`` names
+    the files and lines. ``weak_links_cleared`` counts the links held weak since a
+    migration that this run wrote anew.
+
     ``collisions_rejected`` counts candidate pairs with equal fingerprints whose
     texts differ. ``drops`` counts the lines the step's log names as skipped.
     ``input_lines_unaccounted`` (a sanitizer run only) counts the lines of the
@@ -72,11 +77,14 @@ class RecoveryResult:
     files_read: tuple[str, ...]
     surplus: int = 0
     dry_run: bool = False
+    unread_input_lines: int = 0
+    weak_links_cleared: int = 0
 
     @property
     def wrote_nothing(self) -> bool:
         """True when the run added nothing to the store."""
-        return self.edges_written == 0 and self.drops_written == 0 and self.links_written == 0
+        return not (self.edges_written or self.drops_written or self.links_written
+                    or self.weak_links_cleared)
 
     def to_json(self) -> dict:
         return {
@@ -96,6 +104,8 @@ class RecoveryResult:
             "no_edge": self.no_edge,
             "no_text": self.no_text,
             "surplus": self.surplus,
+            "unread_input_lines": self.unread_input_lines,
+            "weak_links_cleared": self.weak_links_cleared,
             "collisions_rejected": self.collisions_rejected,
             "drops": self.drops,
             "input_lines_unaccounted": self.input_lines_unaccounted,

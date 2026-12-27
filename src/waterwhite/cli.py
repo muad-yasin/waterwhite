@@ -42,6 +42,7 @@ from .errors import (EXIT_OK, InvalidRecord, NotAStore, Refused, StoreWrittenDur
 from .records import OccurrenceRef
 from .shipped_joins import SHIPPED_JOINS
 from .store import artifact_files
+from .store.views import said_of
 from .store.store import Store
 
 FORMATS = ("json", "text")
@@ -227,6 +228,8 @@ def build_parser() -> argparse.ArgumentParser:
     found.add_argument("--role", choices=recovery.FOUND_ROLES, default=v.ROLE_INTERMEDIATE,
                        help="its place in the pipeline (default: intermediate)")
     text_field(found)
+    found.add_argument("--allow-no-text", action="store_true",
+                       help="register a file with lines that are not blank and not one text")
     dry(found)
 
     shard = add(whats, "shard", _recover_shard, "register a tokenized shard found afterwards")
@@ -439,9 +442,41 @@ def _report_flagged(args: argparse.Namespace) -> tuple[dict, str]:
     raise Refused("the report of flagged records is not built")
 
 
+def _unread_state(store) -> dict:
+    """The unread files and the links held weak, as ``migrate`` and ``check`` give them;
+    empty when there are none."""
+    out: dict = {}
+    files = store.unread_files()
+    if files:
+        out["unread_files"] = [
+            {"name": f.name, "unread_lines": f.unread, "read_again": f.looked} for f in files]
+    weak = store.weak_links_by_file()
+    if weak:
+        out["weak_links"] = [{"artifact": name, "links": count} for name, count in weak]
+    return out
+
+
+def _weak_clause(args: argparse.Namespace) -> str:
+    """What the step to version 6 changed in this store's answers, with the way out."""
+    with Store.open(_store_path(args), readonly=True) as store:
+        count, weak = store.weak_link_count(), store.weak_links_by_file()
+        if not count:
+            return ""
+        files = said_of(store.unread_files())
+    links = "1 recovered link is" if count == 1 else f"{count} recovered links are"
+    again = ", ".join(name for name, _ in weak[:5]) + (f" and {len(weak) - 5} more" if len(weak) > 5 else "")
+    return (f"{links} now held weak (the records read \"may contain\"), because the store never "
+            f"recorded what a recovery was given and lines were not read in {files}. To clear them, "
+            "run waterwhite recover copy-step (or recover sanitizer) again, with every input read "
+            f"in full, for {again}")
+
+
 def _migrate(args: argparse.Namespace) -> tuple[dict, str]:
     found, reached = Store.migrate(_store_path(args))
     out = {"schema_version_found": found, "schema_version": reached, "steps_run": reached - found}
+    if found < 6 <= reached:
+        with Store.open(_store_path(args), readonly=True) as store:
+            out |= _unread_state(store)
     return out, _plain(out)
 
 
@@ -526,6 +561,7 @@ def _check(args: argparse.Namespace) -> tuple[dict, str]:
             ],
             "shard_records": ("not recorded: the store cannot be written" if not writable
                               else "recorded" if written else "unchanged"),
+            **_unread_state(store),
         }
     return out, _plain(out)
 
@@ -584,10 +620,13 @@ def _recover_file(args: argparse.Namespace) -> tuple[dict, str]:
         if args.dry_run:
             scan = capture.scan_jsonl(args.path, normaliser=store.normaliser,
                                       text_field=args.text_field)
+            if not args.allow_no_text:
+                capture.require_read(args.name, scan.unread, scan.read, args.text_field)
             out |= {"instance": None, "records": scan.count, "content_digest": scan.digest}
         else:
             instance = recovery.register_found_file(
-                store, args.path, name=args.name, role=args.role, text_field=args.text_field)
+                store, args.path, name=args.name, role=args.role, text_field=args.text_field,
+                allow_no_text=args.allow_no_text)
             artifact = store.artifact(instance)
             out |= {"instance": instance, "role": artifact.role,
                     "records": store.occurrence_count(instance),
@@ -1457,12 +1496,15 @@ MIGRATION_NOTES = (
 )
 
 
-def migration_note(found: int, reached: int) -> str:
+def migration_note(found: int, reached: int, weak: str = "") -> str:
     """What the steps from ``found`` to ``reached`` change in the answers of the store: one
-    clause for each step that does."""
+    clause for each step that does. ``weak`` is the clause of the step to version 6, which
+    depends on what the store holds."""
     clauses = [text for version, text in MIGRATION_NOTES if found < version <= reached]
+    if weak:
+        clauses.append(weak)
     return (f"this store was migrated from schema version {found} to {reached}: "
-            + "; and ".join(clauses))
+            + ("; and ".join(clauses) if clauses else "none of its answers changes"))
 
 
 def _wants_text(argv: Sequence[str]) -> bool:
@@ -1506,13 +1548,16 @@ def main(argv: Sequence[str] | None = None, *, stdout: TextIO | None = None,
             Store.migration_hook = None
         if migrated and isinstance(value, dict):
             found, reached = migrated[0][0], migrated[-1][1]
-            note = migration_note(found, reached)
+            note = migration_note(found, reached, _weak_clause(args) if found < 6 <= reached else "")
             value = {**value, "migrated": {"from": found, "to": reached, "note": note}}
             text = f"{text}\n{note}"
         printed = text if as_text else json.dumps(value, indent=2, ensure_ascii=False)
     except WaterwhiteError as error:
         # A store that was migrated before the command was refused stays migrated: say so here too.
-        note = migration_note(migrated[0][0], migrated[-1][1]) if migrated else None
+        note = None
+        if migrated:
+            found, reached = migrated[0][0], migrated[-1][1]
+            note = migration_note(found, reached, _weak_clause(args) if found < 6 <= reached else "")
         if as_text:
             err.write(f"error: {error.name}" + (f": {error.detail}" if error.detail else "") + "\n")
             if note:

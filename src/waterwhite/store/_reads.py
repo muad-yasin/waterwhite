@@ -59,6 +59,7 @@ from .views import (
     StoredEdge,
     TraceHit,
     TraceState,
+    UnreadFile,
 )
 
 
@@ -671,6 +672,50 @@ class ReadMixin(StoreCore):
             (ref.instance_id, ref.locator),
         ).fetchone()
         return None if row is None else self._edge_view(row, {})
+
+    # -- lines that were not read, and the links held weak for them (docs/store.md) --
+
+    def unread_files(self) -> list[UnreadFile]:
+        """The JSONL files with lines that were not read, in the order of registration."""
+        rows = self._conn.execute(
+            "SELECT a.instance_id, "
+            "COALESCE((SELECT MIN(name) FROM artifact_name n WHERE n.artifact_id = a.artifact_id), "
+            "a.instance_id), f.unread, f.looked "
+            "FROM file_text f JOIN artifact a ON a.artifact_id = f.artifact_id "
+            "WHERE f.unread > 0 ORDER BY f.artifact_id"
+        )
+        return [UnreadFile(instance, name, unread, bool(looked))
+                for instance, name, unread, looked in rows]
+
+    def weak_link_count(self) -> int:
+        return self._conn.execute("SELECT COUNT(*) FROM weak_link").fetchone()[0]
+
+    def weak_links_by_file(self) -> list[tuple[str, int]]:
+        """(name, links held weak) of each file that holds such links: the files whose
+        recovery is to be run again."""
+        return [(name, count) for name, count in self._conn.execute(
+            "SELECT COALESCE((SELECT MIN(name) FROM artifact_name n WHERE n.artifact_id = a.artifact_id), "
+            "a.instance_id), COUNT(*) FROM weak_link w "
+            "JOIN occurrence o ON o.occurrence_id = w.occurrence_id "
+            "JOIN artifact a ON a.artifact_id = o.artifact_id "
+            "GROUP BY a.artifact_id ORDER BY a.artifact_id")]
+
+    def has_weak_links(self, instance_id: str) -> bool:
+        return self._conn.execute(
+            "SELECT 1 FROM weak_link w JOIN occurrence o ON o.occurrence_id = w.occurrence_id "
+            "JOIN artifact a ON a.artifact_id = o.artifact_id WHERE a.instance_id = ? LIMIT 1",
+            (instance_id,),
+        ).fetchone() is not None
+
+    def is_weak_link(self, ref: OccurrenceRef) -> bool:
+        """Whether the record's link is a recovered one that shows nothing until the
+        recovery is run again (schema_6.sql)."""
+        return self._conn.execute(
+            "SELECT 1 FROM weak_link w JOIN occurrence o ON o.occurrence_id = w.occurrence_id "
+            "JOIN artifact a ON a.artifact_id = o.artifact_id "
+            "WHERE a.instance_id = ? AND o.locator = ?",
+            (ref.instance_id, ref.locator),
+        ).fetchone() is not None
 
     def edges(self, instance_id: str) -> Iterator[StoredEdge]:
         """Every edge whose child lies in this artifact, in line order of the child."""

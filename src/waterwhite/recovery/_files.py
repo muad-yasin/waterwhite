@@ -149,6 +149,14 @@ class RegisteredFile:
 
     # -- a record ----------------------------------------------------------------------
 
+    @property
+    def text_field(self) -> str:
+        return self._text_field
+
+    def gives_text(self, raw: bytes) -> bool:
+        """Whether the line holds a text in the field, an empty one included."""
+        return capture.line_text(raw, self._text_field) is not None
+
     def record(self, raw: bytes, number: int) -> tuple[str, bytes | None]:
         """What capture took of this line when the file was registered: the text
         after the store's normaliser, and its fingerprint. A line that holds no

@@ -11,6 +11,7 @@ its own and which is only named), 2.4 (a checkpoint's history).
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from ..records import EdgeInput, HarnessLog, OccurrenceRef, StepRef
 
@@ -387,3 +388,25 @@ class History:
     def steps(self) -> tuple[tuple[str, int], ...]:
         """The ordered list of (segment, step), oldest first."""
         return tuple((s.segment, step) for s in self.segments for step in s.steps)
+
+
+class UnreadFile(NamedTuple):
+    """A JSONL file with lines that were not read (docs/store.md). ``looked`` is False for a
+    file the migration could not read again: ``unread`` is then every line without a
+    fingerprint."""
+
+    instance_id: str
+    name: str
+    unread: int
+    looked: bool
+
+    def said(self) -> str:
+        lines = "1 line" if self.unread == 1 else f"{self.unread} lines"
+        away = "" if self.looked else ", not read again: the file is away or changed"
+        return f"{self.name} ({lines}{away})"
+
+
+def said_of(files) -> str:
+    """The unread files of a message, the first five by name."""
+    shown = ", ".join(file.said() for file in files[:5])
+    return shown if len(files) <= 5 else f"{shown} and {len(files) - 5} more"

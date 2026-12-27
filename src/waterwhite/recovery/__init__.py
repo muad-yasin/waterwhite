@@ -36,7 +36,7 @@ from __future__ import annotations
 import os
 from collections.abc import Sequence
 
-from .. import capture, normalise
+from .. import capture, ids, normalise
 from .. import vocabulary as v
 from ..errors import DropAlreadyRecorded, InvalidRecord, UnknownNormaliser
 from ..records import DropRecord, EdgeRecord, OccurrenceRef, StepRef
@@ -88,6 +88,7 @@ def register_found_file(
     name: str,
     role: str = v.ROLE_INTERMEDIATE,
     text_field: str = "text",
+    allow_no_text: bool = False,
 ) -> str:
     """Register a file found afterwards, with no recorded producing step, and
     return its instance id.
@@ -107,7 +108,8 @@ def register_found_file(
     no recorded origin, and an answer about the file says so (plan 2.2(a), L12).
 
     The same file registered again under the same name and role is the same
-    instance and writes nothing."""
+    instance and writes nothing. A file with lines that are not blank and not one text
+    is refused (``InputNotRead``) unless ``allow_no_text`` is given."""
     if role not in FOUND_ROLES:
         raise InvalidRecord(
             f"a file found afterwards has the role {', '.join(repr(r) for r in FOUND_ROLES)}, "
@@ -118,6 +120,8 @@ def register_found_file(
     scan = capture.scan_jsonl(
         path, normaliser=capture.store_normaliser(store), text_field=text_field
     )
+    if not allow_no_text:
+        capture.require_read(name, scan.unread, scan.read, text_field)
     return store.register_jsonl(
         path,
         name=name,
@@ -130,6 +134,7 @@ def register_found_file(
         drops=(),
         declared_count=scan.count,
         declared_digest=scan.digest,
+        text_read=(text_field, scan.unread),
     )
 
 
@@ -153,15 +158,22 @@ def _need_step(step: object) -> StepRef:
     return step
 
 
-def _write_edges(store, instance_id: str, edges: Sequence[EdgeRecord]) -> int:
-    """Hand the edges to the store in one call and return how many were new. The
-    store passes over an edge it holds already and refuses, whole, a call with an
-    edge for a record that has another edge."""
+def _write_edges(store, instance_id: str, edges: Sequence[EdgeRecord]) -> tuple[int, int]:
+    """Hand the edges to the store in one call and return how many were new and how
+    many links held weak they replaced. The store passes over an edge it holds already
+    and refuses, whole, a call with an edge for a record that has another edge."""
     if not edges:
-        return 0
+        return 0, 0
     held = {edge.child.locator for edge in store.edges(instance_id)}
-    store.add_recovered_edges(instance_id, edges)
-    return sum(1 for edge in edges if edge.child_locator not in held)
+    cleared = store.add_recovered_edges(instance_id, edges)
+    return sum(1 for edge in edges if edge.child_locator not in held), cleared
+
+
+def _unread_reason(unread) -> str | None:
+    if not unread:
+        return None
+    return ("lines of the inputs were not read, so no record is linked: "
+            + ", ".join(item.said() for item in unread))
 
 
 def _plan_drops(store, output_id: str, drops: Sequence[DropRecord]) -> int:
@@ -227,6 +239,10 @@ def recover_copy_step(
     more often than the named files do shows such a file: no copy of it gets an
     edge, and the result counts the copies in ``surplus``.
 
+    While a named file holds a line that is not blank and gives no text, no record
+    is linked at all: the result counts the lines in ``unread_input_lines``. A file
+    with such lines and not one text is refused (``InputNotRead``).
+
     With ``write`` false nothing is written and the result alone comes back."""
     step = _need_step(step)
     if isinstance(earlier, str):
@@ -260,14 +276,14 @@ def recover_copy_step(
     finally:
         for file in earlier_files:
             file.close()
-    written = _write_edges(store, later_file.instance_id, found.edges) if write else 0
+    written, cleared = _write_edges(store, later_file.instance_id, found.edges) if write else (0, 0)
     return RecoveryResult(
         kind=KIND_COPY_STEP,
         step=step,
         artifact=later_file.name,
         instance_id=later_file.instance_id,
         outcome=OUTCOME_RECORD_LEVEL,
-        reason=None,
+        reason=_unread_reason(found.unread),
         records=found.records,
         recovered=found.recovered,
         candidates=found.candidates,
@@ -283,6 +299,8 @@ def recover_copy_step(
         files_read=_files_read([later_file, *earlier_files]),
         surplus=found.surplus,
         dry_run=not write,
+        unread_input_lines=sum(item.count for item in found.unread),
+        weak_links_cleared=cleared,
     )
 
 
@@ -300,6 +318,19 @@ def _file_members(store, instance_id: str) -> tuple[str, ...]:
         if link.label == v.FILE_LEVEL
     )
     return tuple(sorted(names))
+
+
+def _recorded_skips(store, earlier: Artifact, step_name: str) -> set[int]:
+    """The lines of the input with no text that the store already holds a sanitizer's drop
+    for under this step's name: a log said so when a map recovery read it, and the same log
+    cannot be handed again for a shard ("drop already recorded")."""
+    return {
+        ids.parse_locator(occurrence.ref.locator)[1]
+        for occurrence in store.occurrences(earlier.instance_id)
+        if occurrence.fingerprint is None and any(
+            drop.reason in v.SANITIZER_DROP_REASONS and drop.step_name == step_name
+            for drop in store.drops_of(occurrence.ref))
+    }
 
 
 def _refuse_recorded_skips(
@@ -432,6 +463,8 @@ def _degraded(
         members_linked=members,
         files_read=() if log_path is None else (os.fspath(log_path),),
         dry_run=not write,
+        unread_input_lines=sum(
+            file.unread for file in store.unread_files() if file.instance_id == earlier.instance_id),
     )
 
 
@@ -460,6 +493,10 @@ def recover_sanitizer(
     run again on both lines of each pair for the direct comparison. One candidate
     gives a "recovered" edge with the derivation "function", two or more a
     "candidates" edge, none no edge.
+
+    A line of the earlier file that is not blank, gives no text and is not named by the
+    log (nor held already as this step's skip, from a map recovery) could hold any text: while there is one, no record is linked (as for a copy
+    step, ``recover_copy_step``).
 
     Every line the log names is a drop of ``step`` for the later file, and is no
     candidate parent: the step's own log says it wrote nothing for that line.
@@ -521,15 +558,15 @@ def recover_sanitizer(
         found = match_records(
             store, later_file, [earlier_file],
             step=step, derivation=v.DERIVED_FUNCTION,
-            excluded={(0, line) for line in logged},
+            excluded={(0, line) for line in logged | _recorded_skips(store, earlier_artifact, step.name)},
         )
     finally:
         earlier_file.close()
     accounted = logged | {line for _index, line in found.named}
-    new_drops = written = 0
+    new_drops = written = cleared = 0
     if write:
         new_drops = _plan_drops(store, later_file.instance_id, drops)
-        written = _write_edges(store, later_file.instance_id, found.edges)
+        written, cleared = _write_edges(store, later_file.instance_id, found.edges)
         if drops:
             store.add_drops(later_file.instance_id, drops)
     return RecoveryResult(
@@ -538,7 +575,7 @@ def recover_sanitizer(
         artifact=later_file.name,
         instance_id=later_file.instance_id,
         outcome=OUTCOME_RECORD_LEVEL,
-        reason=None,
+        reason=_unread_reason(found.unread),
         records=found.records,
         recovered=found.recovered,
         candidates=found.candidates,
@@ -554,4 +591,6 @@ def recover_sanitizer(
         files_read=_files_read([later_file, earlier_file], log_path),
         surplus=found.surplus,
         dry_run=not write,
+        unread_input_lines=sum(item.count for item in found.unread),
+        weak_links_cleared=cleared,
     )
