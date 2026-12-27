@@ -138,9 +138,10 @@ def test_verify_does_not_read_two_different_unread_files_as_equal(store, tmp_pat
     reference = write(tmp_path / "reference.jsonl", {"content": "something else"})
     entry, differences = verify_sides._compare_files(store, "release", repaired, reference, "text")
     assert entry["equal"] is None and "not compared: 1 lines" in differences[0]["note"]
-    # The same unreadable line on both sides is not compared either; a blank one is no difference.
+    # The same unreadable line on both sides holds the same text; a blank one is no difference.
     junk = write(tmp_path / "junk.jsonl", "not json {", {"text": "kept"})
-    assert verify_sides._compare_files(store, "release", junk, junk, "text")[0]["equal"] is None
+    entry, differences = verify_sides._compare_files(store, "release", junk, junk, "text")
+    assert (entry["equal"], entry["unread_compared_by_bytes"], differences) == (True, 1, [])
     blank = write(tmp_path / "blank.jsonl", "", {"text": "kept"}, {"text": ""})
     entry, differences = verify_sides._compare_files(store, "release", blank, blank, "text")
     assert entry["equal"] is True and differences == []
