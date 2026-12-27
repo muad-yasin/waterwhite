@@ -196,6 +196,25 @@ The way out:
 3. Run the same recovery again with the repaired file in place of the old one and
    every other input. No edge was written before, so the run writes them now.
 
+**Or state that a line holds no record.** Where a line never held a record (junk a
+tool wrote into the file), name it by number: `--holds-no-record src/Z:151,205,271`
+(`holds_no_record={"src/Z": [151, 205, 271]}`), with the same recovery. The links
+then rest on your word, which the tool cannot check.
+
+- Each line is named by its number. There is no form for a range or a whole file.
+- A number that is blank, holds a readable text or is not in the file is refused,
+  and so is a file that is not a named input. A file with not one readable text
+  stays refused.
+- The statement is stored with the links of that run and holds for that run alone:
+  another recovery that reads the same file needs it again. A release or another
+  file that carries such a line on holds it at its own line number.
+- A run that links nothing because another line is still unread keeps no statement.
+- It is shown: the result counts the lines (`stated_no_record_lines`), `check`,
+  `report` and `verify` list the store's statements (`stated_no_record`), and the
+  scope of a "does not contain" that rests on one names the input and its lines.
+- It does not reach `verify`'s comparison: a file with such a line reads "not
+  compared" all the same.
+
 An input with such lines and not one readable text is refused ("input not read").
 
 **Stores made before schema version 6** could hold a "recovered" or "candidates"

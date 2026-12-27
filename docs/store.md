@@ -79,7 +79,8 @@ store.close()                                          # or: with Store.open(...
   files not at their place, is not given until the check has passed (`ShardFilesNotChecked`, exit 3).
   Step 6 is `schema_6.sql`: the table `file_text` holds, for each JSONL file, the text field it was read
   with and how many lines that are not blank gave no text, and `weak_link` the recovered links held
-  weak since the migration (docs/recovery.md, "Lines that cannot be read"). The step reads again the
+  weak since the migration, and `stated_no_record` the input lines a user stated to hold no record, with
+  the recovery the statement was given to (docs/recovery.md, "Lines that cannot be read"). The step reads again the
   files that hold a line without a fingerprint; its time grows with their size.
   While a migration is under way, or was killed in a later step, `meta` also holds `migration_unsaid`, the versions of the committed steps whose note has not been given. `create` runs every step, so a new store
   and a migrated one hold the same schema. `open` runs the missing steps; a

@@ -84,7 +84,11 @@ class SourceFile:
 
     ``records`` are the ids the file must hold, in line order. ``by_line`` says how
     a line gets its id: False, from the row's ``id`` field (the fixture); True,
-    from its place in the file (a generated set)."""
+    from its place in the file (a generated set).
+
+    ``no_record`` names the lines the planting wrote as no record at all, from the
+    set's own plant list. A recovery that reads the file is told them: no one can
+    know from the file that such a line holds nothing."""
 
     key: str
     path: Path
@@ -93,6 +97,11 @@ class SourceFile:
     revision: str
     records: tuple[str, ...]
     by_line: bool = False
+    no_record: tuple[int, ...] = ()
+
+    @property
+    def no_record_ids(self) -> frozenset[str]:
+        return frozenset(self.records[line - 1] for line in self.no_record)
 
 
 @dataclass(frozen=True)
@@ -624,6 +633,23 @@ def load_fixture_spec(spec_path: Path, base: Path | None = None) -> BuildPlan:
 # --- A generated set ---------------------------------------------------------------
 
 
+# The plant list's name for a line that was never a record (fixture/plant/generate.py).
+_CASE_UNPARSEABLE = "unparseable"
+
+
+def _planted_no_record(set_dir: Path) -> dict[str, tuple[int, ...]]:
+    """By file, the lines ``<set_dir>/plant_list.jsonl`` says were planted as no record."""
+    path = set_dir / "plant_list.jsonl"
+    lines: dict[str, list[int]] = {}
+    if path.is_file():
+        with path.open(encoding="utf-8") as handle:
+            for text in handle:
+                row = json.loads(text)
+                if (row.get("sanitizer") or {}).get("case") == _CASE_UNPARSEABLE:
+                    lines.setdefault(row["file"], []).append(row["line"])
+    return {file: tuple(numbers) for file, numbers in lines.items()}
+
+
 def load_set(set_dir: Path, tokenizer: TokenizerSettings | None = None) -> BuildPlan:
     """Read ``<set_dir>/set.toml`` as ``fixture/plant/generate.py`` writes it.
 
@@ -649,6 +675,7 @@ def load_set(set_dir: Path, tokenizer: TokenizerSettings | None = None) -> Build
             raise SpecError(f"{w}: id {record_id!r} is used twice")
         file_of[record_id] = key
 
+    planted = _planted_no_record(set_dir)
     sources = []
     for key, table in _table(doc, "sources", where).items():
         w = f"{where} [sources.{key}]"
@@ -669,6 +696,7 @@ def load_set(set_dir: Path, tokenizer: TokenizerSettings | None = None) -> Build
             revision=_value(table, "revision", str, w),
             records=records,
             by_line=True,
+            no_record=planted.get(_value(table, "file", str, w), ()),
         ))
 
     generation: list[GenerationFile] = []

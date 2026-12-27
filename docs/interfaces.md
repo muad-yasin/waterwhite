@@ -934,6 +934,7 @@ Every answer has every one of these keys, in this order.
   | `harness_logs` | one object per such job: `job`, `log_digest`, `handed` and `reads` (two counts), `refused_attempts`, `model`, and `harness` ("in-process", "confined", or null when the log does not say) |
   | `walked` | how many records the proof visited |
   | `files_not_checked` | the artifacts of the ancestor closure whose file was not at its recorded place |
+  | `stated_no_record` | present only when the proof walked links that rest on a user's statement that input lines hold no record: one object per statement, `artifact` (the file the recovered step wrote), `step`, `input`, `lines` (docs/recovery.md, "Lines that cannot be read") |
 
 A listing (plan 2.1, Decision 26; DECISIONS.md D-24) is
 `{"request": ..., "covers": {"runs": [], "mixtures": [], "shards": [], "checkpoints": [], "releases": []}, "answers": [...], "not_covered": [...]}`.

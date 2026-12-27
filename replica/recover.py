@@ -145,6 +145,7 @@ def recover_build(
         if megatron_env is None:
             megatron_env = megatron_tokenizer.MegatronEnv.from_environment()
     registry = _Registry(options.store_name_prefix)
+    planted = frozenset().union(*(source.no_record_ids for source in plan.sources))
     report: dict = {"kept": kept, "releases": {}, "shards": {}, "generation": []}
     store = pipeline_links.open_store(store_path, plan.normaliser)
     try:
@@ -174,7 +175,9 @@ def recover_build(
             step = ww_capture.step_ref(STEP_RELEASE, STEP_VERSION,
                                        {"dedup": release.dedup, "normaliser": plan.normaliser})
             earlier = registry.earlier(_release_files(plan, options, release))
-            result = ww_recovery.recover_copy_step(store, name, earlier, step=step)
+            result = ww_recovery.recover_copy_step(
+                store, name, earlier, step=step, holds_no_record=pipeline_links.planted_no_record(
+                    planted, out, registry.name_of_file, earlier))
             report["releases"][name] = {
                 "earlier": earlier, "recovered": result.recovered,
                 "candidates": result.candidates, "no_edge": result.no_edge}
@@ -188,7 +191,7 @@ def recover_build(
             registry.add(relative, name, ww_capture.import_jsonl(
                 store, out / relative, name=name, member_name=imported.name,
                 file_family=(imported.family_member, imported.evidence)))
-        _recover_layouts(store, built, registry, report, kept=kept,
+        _recover_layouts(store, built, registry, report, planted, kept=kept,
                          also_token_matching=also_token_matching, megatron_env=megatron_env)
     finally:
         store.close()
@@ -196,7 +199,7 @@ def recover_build(
     return {"instances": registry.instances, "files": registry.files, "recovery": report}
 
 
-def _recover_layouts(store, built: Uncaptured, registry: _Registry, report: dict, *,
+def _recover_layouts(store, built: Uncaptured, registry: _Registry, report: dict, planted, *,
                      kept: str, also_token_matching: bool, megatron_env) -> None:
     plan, out = built.plan, Path(built.out)
     entries = [(layout, entry)
@@ -215,8 +218,10 @@ def _recover_layouts(store, built: Uncaptured, registry: _Registry, report: dict
             files = shard_files(out, layout, entry)
             shard_report: dict = {}
             report["shards"][files.store_name] = shard_report
+            earlier = registry.earlier(files.listed)
             shard_report["sanitizer_input"] = pipeline_links.register_sanitizer_input(
-                store, files, registry.earlier(files.listed))
+                store, files, earlier, pipeline_links.planted_no_record(
+                    planted, out, registry.name_of_file, earlier))
             registry.add(files.sanitizer_input_relative, files.sanitizer_input_name,
                          shard_report["sanitizer_input"]["instance"])
             input_name = files.sanitizer_input_name

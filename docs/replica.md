@@ -258,7 +258,12 @@ names, `import/T`, and for a shard `E/<shard>` or `E-rr/<shard>`.
 
 `build-set` reads the folder that `fixture/plant/generate.py` writes
 (docs/plant.md section 4): `set.toml`, `sources/<NAME>.jsonl`, `generation.jsonl`,
-and `plant_list.jsonl`, which the replica never opens. A clean set (written with
+and `plant_list.jsonl`, of which the replica reads one thing: the file and line of
+each line planted as no record (`sanitizer.case` "unparseable"). A recovery that
+reads such a line is told that it holds no record (docs/recovery.md, "Lines that
+cannot be read"), from what was planted and never from what the tool reports; a
+release or a repaired file that carries the record on names it by the line in its
+own manifest. A clean set (written with
 `--clean`, with no source A) is read the same way.
 
 What the replica reads of `set.toml`:

@@ -25,8 +25,9 @@ registered artifact that lacks the line:
 
 from __future__ import annotations
 
+import json
 import os
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 
 from waterwhite import capture as ww_capture
@@ -136,7 +137,29 @@ def sanitize_step(normaliser: str):
 # --- The files before the shard ----------------------------------------------------------------
 
 
-def register_sanitizer_input(store: Store, files: ShardFiles, earlier: Sequence[str]) -> dict:
+def planted_no_record(
+    planted: Collection[str], out: Path, name_of_file: Mapping[str, str], earlier: Sequence[str]
+) -> dict | None:
+    """The statement a recovery over ``earlier`` is given: the lines of those files that
+    hold a record planted as no record (``plan.SourceFile.no_record``). A release or a
+    repaired file carries such lines on, and the build's manifest beside each file says
+    which record it wrote on which line."""
+    stated = {}
+    for file, name in name_of_file.items():
+        manifest = Path(out) / f"{file}.manifest.jsonl"
+        if not planted or name not in earlier or not manifest.is_file():
+            continue
+        with manifest.open(encoding="utf-8") as handle:
+            lines = [row["line"] for row in map(json.loads, handle)
+                     if not set(row["origin"]).isdisjoint(planted)]
+        if lines:
+            stated[name] = lines
+    return stated or None
+
+
+def register_sanitizer_input(
+    store: Store, files: ShardFiles, earlier: Sequence[str], holds_no_record: dict | None = None
+) -> dict:
     """Register the chunk as the sanitizer read it, as a file found afterwards, and
     recover the copy steps between ``earlier`` and it by fingerprint.
 
@@ -148,7 +171,8 @@ def register_sanitizer_input(store: Store, files: ShardFiles, earlier: Sequence[
     report = {"name": name, "instance": instance, "earlier": list(earlier)}
     if earlier:
         result = ww_recovery.recover_copy_step(store, name, list(earlier),
-                                               step=copy_step(files.layout))
+                                               step=copy_step(files.layout),
+                                               holds_no_record=holds_no_record)
         report.update(recovered=result.recovered, candidates=result.candidates,
                       no_edge=result.no_edge)
     else:

@@ -111,6 +111,7 @@ class StoreCapture:
         self.files: dict[str, str] = {}
         self._by_file: dict[str, str] = {}  # build-relative file path -> instance id
         self._name_of_file: dict[str, str] = {}  # build-relative file path -> store name
+        self._planted: set[str] = set()  # ids of the records planted as no record
         # output id -> the harness result of the job that made it
         self._jobs: dict[str, ww_harness.JobResult] = {}
 
@@ -156,6 +157,7 @@ class StoreCapture:
     # --- Capture points --------------------------------------------------------------
 
     def ingest(self, path: Path, artifact: str, source, name: str) -> None:
+        self._planted.update(source.no_record_ids)
         self._registered(artifact, name, ww_capture.ingest_jsonl(
             self.store, path, source=source.source, member=source.member,
             revision=source.revision, name=name))
@@ -325,7 +327,9 @@ class StoreCapture:
                    if relative in self._name_of_file]
         report: dict = {
             "listed_not_registered": [r for r in files.listed if r not in self._name_of_file],
-            "sanitizer_input": pipeline_links.register_sanitizer_input(store, files, earlier),
+            "sanitizer_input": pipeline_links.register_sanitizer_input(
+                store, files, earlier, pipeline_links.planted_no_record(
+                    self._planted, files.out, self._name_of_file, earlier)),
         }
         self._registered(files.sanitizer_input_relative, files.sanitizer_input_name,
                          report["sanitizer_input"]["instance"])

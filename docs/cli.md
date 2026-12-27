@@ -483,7 +483,7 @@ of such a shard, with its files not at their place, exits with 3 and the name "s
 not checked" and prints no answer. A listing, `report` or `verify` prints what it can: each answer that rests on such a shard is left out and named in `withheld` (`artifact`, `instance`, `kind`, `error`, `shard`, `state`, `reason`; the key is present only when there is one), a shard that answers "contains" is not judged document by document (its report entry is "unresolved", with nothing removed), and the command exits with 3 after printing, with the same error on standard error. With the files at their place the query's loud checks read
 them as before. A shard that "failed" stays failed: the registered digest names those bytes.
 
-`unread_files` and `weak_links` are present only when the store has them:
+`unread_files`, `weak_links` and `stated_no_record` are present only when the store has them:
 `unread_files` lists each JSONL file with lines that were not read (`name`,
 `unread_lines`, `read_again`), and `weak_links` each file whose recovered links
 are held weak (`artifact`, `links`); docs/recovery.md, "Lines that cannot be
@@ -739,6 +739,7 @@ Output: `{"artifact", "already_registered", "instance", "documents", "content_di
 waterwhite recover copy-step <later> --input ARTIFACT [--input ARTIFACT ...]
         --step-name NAME --store FILE
         [--step-version VERSION] [--step-params JSON] [--text-field FIELD] [--dry-run]
+        [--holds-no-record ARTIFACT:LINE[,LINE...]]
 ```
 
 Recovers the links of one copy step (shuffle, chunk, merge) for one file it
@@ -752,7 +753,7 @@ Output, the fields of `RecoveryResult` (docs/recovery.md section 7):
 {"kind": "copy step", "step": {"name": "...", "version": "...", "param_digest": "..."},
  "artifact": "chunk", "instance": "...", "outcome": "record-level", "reason": null,
  "records": 5, "recovered": 3, "candidates": 1, "no_edge": 1, "no_text": 1, "surplus": 0,
- "unread_input_lines": 0, "weak_links_cleared": 0, "collisions_rejected": 0, "drops": 0, "input_lines_unaccounted": null,
+ "unread_input_lines": 0, "weak_links_cleared": 0, "stated_no_record_lines": 0, "collisions_rejected": 0, "drops": 0, "input_lines_unaccounted": null,
  "edges_written": 4, "drops_written": 0, "links_written": 0, "wrote_nothing": false,
  "members_linked": [], "files_read": ["chunk", "src/A", "src/B"], "dry_run": false}
 ```
@@ -767,6 +768,13 @@ While a named input has a line that is not blank and gives no text,
 no record gets an edge (`recover sanitizer` too, where the log does not name the
 line). An input with such lines and not one text is refused ("input not read",
 exit 4). docs/recovery.md, "Lines that cannot be read".
+
+`--holds-no-record` (both `recover copy-step` and `recover sanitizer`, once per file)
+states that these lines of an input, by number, hold no record although they cannot
+be read. A blank, readable or absent line is refused, and there is no form for a
+range or a whole file. The links then rest on your word. The statement is stored,
+holds for this run alone, and is shown by `check`, `report` and `verify`
+(`stated_no_record`) and in the scope of a "does not contain" that rests on it.
 
 ### recover sanitizer
 
