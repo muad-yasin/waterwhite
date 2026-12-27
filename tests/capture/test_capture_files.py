@@ -79,6 +79,7 @@ class RecordingStore:
         drops=(),
         declared_count,
         declared_digest,
+        text_read=None,
     ):
         self.calls.append(
             (

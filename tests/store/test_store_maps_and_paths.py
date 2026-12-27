@@ -382,7 +382,7 @@ def test_a_version_1_store_is_migrated_to_version_2_and_matches_a_new_store(tmp_
     assert "harness" not in columns
 
     with Store.open(old) as store:
-        assert store.schema_version == 5
+        assert store.schema_version == 6
     conn = sqlite3.connect(old)
     rows = conn.execute("SELECT job_name, model, harness FROM harness_log").fetchall()
     indexes = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
@@ -509,6 +509,8 @@ def test_a_store_of_schema_4_is_migrated_with_its_trace_rows_in_their_segments_a
     raw = sqlite3.connect(path)
     raw.execute("PRAGMA foreign_keys = OFF")
     # the store as schema 4 left it
+    raw.execute("DROP TABLE weak_link")  # step 6 taken back first
+    raw.execute("DROP TABLE file_text")
     raw.execute("DROP INDEX trace_row_segment_document")
     raw.execute("ALTER TABLE trace_row DROP COLUMN segment_id")
     raw.execute("DROP TABLE shard_files_check")
@@ -527,7 +529,7 @@ def test_a_store_of_schema_4_is_migrated_with_its_trace_rows_in_their_segments_a
     raw.close()
 
     with Store.open(path) as migrated:
-        assert migrated.schema_version == 5
+        assert migrated.schema_version == 6
         assert migrated.shard_files_state(world.shard) is None
         rows = migrated._conn.execute("SELECT trace_id, segment_id FROM trace_row ORDER BY trace_id").fetchall()
         assert [tuple(r) for r in rows] == [(1, 1), (2, 2), (3, 1)]
@@ -561,8 +563,8 @@ def test_the_command_line_migrates_a_version_1_store_that_every_reading_command_
     code, printed = run("check")
     assert code == errors.EXIT_REFUSED and "waterwhite migrate" in printed["detail"]
     code, said = run("migrate")
-    assert code == 0 and (said["schema_version_found"], said["schema_version"], said["steps_run"]) == (1, 5, 4)
+    assert code == 0 and (said["schema_version_found"], said["schema_version"], said["steps_run"]) == (1, 6, 5)
     assert said["migrated"]["from"] == 1 and "compare-hand-off" in said["migrated"]["note"]
-    assert run("migrate") == (0, {"schema_version_found": 5, "schema_version": 5, "steps_run": 0})
+    assert run("migrate") == (0, {"schema_version_found": 6, "schema_version": 6, "steps_run": 0})
     code, printed = run("check")
     assert code == 0 and printed["check"] == "passed"

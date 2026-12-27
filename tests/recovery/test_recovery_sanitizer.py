@@ -159,8 +159,11 @@ def test_without_a_log_the_skipped_lines_are_unaccounted_for(store, folder):
     _kept, _log_path = build(store, folder)
     result = recovery.recover_sanitizer(store, "tokenizer-input", "sanitizer-input", step=STEP)
 
-    assert (result.recovered, result.drops, result.drops_written) == (5, 0, 0)
-    assert result.input_lines_unaccounted == 3
+    # One of the lines the log would name cannot be read, so without the log it could hold
+    # any text: nothing is linked (docs/recovery.md, "Lines that cannot be read").
+    assert (result.recovered, result.no_edge, result.unread_input_lines) == (0, 5, 1)
+    assert (result.drops, result.drops_written) == (0, 0)
+    assert result.input_lines_unaccounted == 8
     assert result.files_read == ("tokenizer-input", "sanitizer-input")
     assert drops_of(store, "tokenizer-input") == []
 

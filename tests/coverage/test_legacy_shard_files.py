@@ -150,7 +150,7 @@ def test_the_check_command_refuses_a_store_of_an_earlier_schema_and_does_not_mig
     assert code == errors.EXIT_REFUSED and "waterwhite migrate" in json.loads(err.getvalue())["detail"]
     raw = sqlite3.connect(world.path)
     assert raw.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0] == "4"
-    raw.execute("UPDATE meta SET value = '5' WHERE key = 'schema_version'")  # the file is a schema 5 file
+    raw.execute("UPDATE meta SET value = '6' WHERE key = 'schema_version'")  # the file is a schema 6 file
     raw.commit()
     raw.close()
     world.store = Store.open(world.path)
