@@ -118,6 +118,51 @@ _EDGE_SELECT = (
     "JOIN artifact a ON a.artifact_id = c.artifact_id "
 )
 
+# The two reads of a segment's traces, taken row by row here and column by column in
+# ``_columns``.
+_TRACE_STATES = (
+    "SELECT s.step, s.batch_size, s.last_sample_tokens_read, t.trace_id, t.consumed_samples, "
+    "(SELECT COUNT(*) FROM trace_sample x WHERE x.trace_id = t.trace_id) AS sample_rows, "
+    "(SELECT COUNT(*) FROM trace_sample x WHERE x.trace_id = t.trace_id "
+    " AND x.covered_tokens < x.sample_tokens) AS uncovered, "
+    "(SELECT COUNT(*) FROM trace_sample x WHERE x.trace_id = t.trace_id "
+    " AND x.covered_tokens > COALESCE((SELECT SUM(w.token_end - w.token_start) "
+    "  FROM trace_row w WHERE w.trace_id = x.trace_id AND w.sample_pos = x.sample_pos), 0)"
+    ") AS unbacked "
+    "FROM segment_step s LEFT JOIN step_trace t "
+    "ON t.segment_id = s.segment_id AND t.step = s.step "
+    "WHERE s.segment_id = ? AND s.step >= ? AND s.step <= ? ORDER BY s.step"
+)
+
+_TRACE_DOCUMENTS = (
+    "SELECT r.shard_position, r.ordinal, MIN(t.step) FROM step_trace t "
+    "JOIN run_segment s ON s.segment_id = t.segment_id "
+    "JOIN trace_row r ON r.trace_id = t.trace_id "
+    "WHERE s.name = ? AND t.step <= ? GROUP BY r.shard_position, r.ordinal "
+    "ORDER BY r.shard_position, r.ordinal"
+)
+
+# What a harness log and an edge's inputs are read with, one at a time here and many at a
+# time in ``_columns``.
+_LOG_SELECT = "SELECT log_id, job_name, log_digest, model, harness, hand_off_checked FROM harness_log "
+_HANDED_SELECT = (
+    "SELECT h.log_id, a.instance_id, o.locator FROM harness_handed h "
+    "JOIN occurrence o ON o.occurrence_id = h.occurrence_id "
+    "JOIN artifact a ON a.artifact_id = o.artifact_id "
+)
+_HANDED_ORDER = "h.position IS NULL, h.position, h.occurrence_id"
+_READS_SELECT = (
+    "SELECT r.log_id, r.occurrence_id, r.outside_ref, r.refused, a.instance_id, o.locator "
+    "FROM harness_read r LEFT JOIN occurrence o ON o.occurrence_id = r.occurrence_id "
+    "LEFT JOIN artifact a ON a.artifact_id = o.artifact_id "
+)
+_INPUTS_SELECT = (
+    "SELECT i.edge_id, i.position, i.occurrence_id, i.used, i.selected, o.locator, a.instance_id "
+    "FROM edge_input i LEFT JOIN occurrence o ON o.occurrence_id = i.occurrence_id "
+    "LEFT JOIN artifact a ON a.artifact_id = o.artifact_id "
+)
+
+
 _LINK_SELECT = (
     "SELECT a.instance_id, o.locator, m.name AS member, s.name AS source, l.label, l.evidence, "
     "l.derivation, l.verification "
@@ -156,6 +201,25 @@ _READER_BINDING = (
     "b.binding_id = (SELECT c.binding_id FROM binding c WHERE c.artifact_id = b.artifact_id "
     f"ORDER BY {_reader_order('c')} LIMIT 1)"
 )
+
+
+def _log_view(head: sqlite3.Row, handed_rows, read_rows) -> HarnessLog:
+    """A stored log from its row, its handed rows in hand-off order and its read rows."""
+    # A handed row whose occurrence is gone is left out. That can only shrink the
+    # hand-off, so it can only make the bound "not established", never the reverse.
+    # The hand-off is read by its position, the order it was handed in. A log
+    # written before the store kept the position (NULL) has no order to give back
+    # and is read in the order of its occurrence ids.
+    handed = tuple(OccurrenceRef(r["instance_id"], r["locator"]) for r in handed_rows)
+    reads = []
+    for r in read_rows:
+        occurrence = None if r["locator"] is None else OccurrenceRef(r["instance_id"], r["locator"])
+        outside = r["outside_ref"]
+        if occurrence is None and outside is None and r["occurrence_id"] is not None:
+            outside = f"occurrence row {r['occurrence_id']} (gone)"
+        reads.append(HarnessRead(occurrence, outside, bool(r["refused"])))
+    return HarnessLog(head["job_name"], head["log_digest"], handed, tuple(reads),
+                      head["model"], head["harness"], hand_off_checked=bool(head["hand_off_checked"]))
 
 
 class ReadMixin(StoreCore):
@@ -586,43 +650,14 @@ class ReadMixin(StoreCore):
     def _harness_log(self, log_id: int | None) -> HarnessLog | None:
         if log_id is None:
             return None
-        head = self._conn.execute(
-            "SELECT job_name, log_digest, model, harness, hand_off_checked FROM harness_log "
-            "WHERE log_id = ?",
-            (log_id,),
-        ).fetchone()
+        head = self._conn.execute(_LOG_SELECT + "WHERE log_id = ?", (log_id,)).fetchone()
         if head is None:
             return None  # the log was removed: the bound cannot be derived (2.2(g))
-        # A handed row whose occurrence is gone is left out. That can only shrink the
-        # hand-off, so it can only make the bound "not established", never the reverse.
-        # The hand-off is read by its position, the order it was handed in. A log
-        # written before the store kept the position (NULL) has no order to give back
-        # and is read in the order of its occurrence ids.
-        handed = tuple(
-            OccurrenceRef(r[0], r[1])
-            for r in self._conn.execute(
-                "SELECT a.instance_id, o.locator FROM harness_handed h "
-                "JOIN occurrence o ON o.occurrence_id = h.occurrence_id "
-                "JOIN artifact a ON a.artifact_id = o.artifact_id WHERE h.log_id = ? "
-                "ORDER BY h.position IS NULL, h.position, h.occurrence_id",
-                (log_id,),
-            )
+        return _log_view(
+            head,
+            self._conn.execute(_HANDED_SELECT + f"WHERE h.log_id = ? ORDER BY {_HANDED_ORDER}", (log_id,)),
+            self._conn.execute(_READS_SELECT + "WHERE r.log_id = ? ORDER BY r.seq", (log_id,)),
         )
-        reads = []
-        for r in self._conn.execute(
-            "SELECT r.occurrence_id, r.outside_ref, r.refused, a.instance_id, o.locator "
-            "FROM harness_read r LEFT JOIN occurrence o ON o.occurrence_id = r.occurrence_id "
-            "LEFT JOIN artifact a ON a.artifact_id = o.artifact_id WHERE r.log_id = ? "
-            "ORDER BY r.seq",
-            (log_id,),
-        ):
-            occurrence = None if r["locator"] is None else OccurrenceRef(r["instance_id"], r["locator"])
-            outside = r["outside_ref"]
-            if occurrence is None and outside is None and r["occurrence_id"] is not None:
-                outside = f"occurrence row {r['occurrence_id']} (gone)"
-            reads.append(HarnessRead(occurrence, outside, bool(r["refused"])))
-        return HarnessLog(head["job_name"], head["log_digest"], handed, tuple(reads),
-                          head["model"], head["harness"], hand_off_checked=bool(head["hand_off_checked"]))
 
     def harness_log(self, job_name: str) -> HarnessLog | None:
         """The stored log of a generation job, by the job's name."""
@@ -631,16 +666,17 @@ class ReadMixin(StoreCore):
         ).fetchone()
         return None if row is None else self._harness_log(row[0])
 
-    def _edge_view(self, row: sqlite3.Row, logs: dict[int, HarnessLog | None]) -> StoredEdge:
+    def _edge_view(
+        self, row: sqlite3.Row, logs: dict[int, HarnessLog | None], input_rows=None
+    ) -> StoredEdge:
+        """The edge of ``row``. ``input_rows`` are its inputs in position order, read
+        here when not given; ``logs`` holds the logs already read."""
         child = OccurrenceRef(row["child_instance"], row["child_locator"])
+        if input_rows is None:
+            input_rows = self._conn.execute(
+                _INPUTS_SELECT + "WHERE i.edge_id = ? ORDER BY i.position", (row["edge_id"],))
         inputs = []
-        for r in self._conn.execute(
-            "SELECT i.position, i.occurrence_id, i.used, i.selected, o.locator, a.instance_id "
-            "FROM edge_input i LEFT JOIN occurrence o ON o.occurrence_id = i.occurrence_id "
-            "LEFT JOIN artifact a ON a.artifact_id = o.artifact_id WHERE i.edge_id = ? "
-            "ORDER BY i.position",
-            (row["edge_id"],),
-        ):
+        for r in input_rows:
             if r["locator"] is None:
                 raise parent_missing(child.key, f"input {r['position']} of the edge", r["occurrence_id"])
             inputs.append(
@@ -1143,8 +1179,10 @@ class ReadMixin(StoreCore):
         )
         return tuple(r[0] for r in rows)
 
-    def segment(self, name: str) -> Segment | None:
-        """A run segment with its launches, cache and shuffle digests and steps."""
+    def segment(self, name: str, *, with_steps: bool = True) -> Segment | None:
+        """A run segment with its launches, cache and shuffle digests and steps. With
+        ``with_steps`` off ``steps`` is left empty: a caller that does not read them does
+        not pay for one object a step."""
         row = self._segment_row(name)
         if row is None:
             return None
@@ -1174,7 +1212,7 @@ class ReadMixin(StoreCore):
                 (sid,),
             )
         )
-        steps = tuple(
+        steps = () if not with_steps else tuple(
             SegmentStep(*r)
             for r in self._conn.execute(
                 "SELECT step, batch_size, last_sample_tokens_read FROM segment_step "
@@ -1213,7 +1251,8 @@ class ReadMixin(StoreCore):
             steps=steps,
         )
 
-    def trace_states(self, segment: str, *, upto_step: int | None = None) -> Iterator[TraceState]:
+    def trace_states(self, segment: str, *, first_step: int | None = None,
+                     upto_step: int | None = None) -> Iterator[TraceState]:
         """One row per registered step of a segment, in step order: is there a
         trace, what does it count, how many of its samples have an uncovered range.
         This is what condition 2.2(e) reads; it loads no trace row into memory (the
@@ -1221,20 +1260,11 @@ class ReadMixin(StoreCore):
         row = self._segment_row(segment)
         if row is None:
             return
+        lower = -(1 << 62) if first_step is None else first_step
         upper = (1 << 62) if upto_step is None else upto_step
         for r in self._conn.execute(
-            "SELECT s.step, s.batch_size, s.last_sample_tokens_read, t.trace_id, t.consumed_samples, "
-            "(SELECT COUNT(*) FROM trace_sample x WHERE x.trace_id = t.trace_id) AS sample_rows, "
-            "(SELECT COUNT(*) FROM trace_sample x WHERE x.trace_id = t.trace_id "
-            " AND x.covered_tokens < x.sample_tokens) AS uncovered, "
-            "(SELECT COUNT(*) FROM trace_sample x WHERE x.trace_id = t.trace_id "
-            " AND x.covered_tokens > COALESCE((SELECT SUM(w.token_end - w.token_start) "
-            "  FROM trace_row w WHERE w.trace_id = x.trace_id AND w.sample_pos = x.sample_pos), 0)"
-            ") AS unbacked "
-            "FROM segment_step s LEFT JOIN step_trace t "
-            "ON t.segment_id = s.segment_id AND t.step = s.step "
-            "WHERE s.segment_id = ? AND s.step <= ? ORDER BY s.step",
-            (row["segment_id"], upper),
+            _TRACE_STATES,
+            (row["segment_id"], lower, upper),
         ):
             yield TraceState(
                 step=r["step"],
@@ -1297,11 +1327,7 @@ class ReadMixin(StoreCore):
         document counts when any of its tokens is in a row (plan Decision 18)."""
         upper = (1 << 62) if upto_step is None else upto_step
         for r in self._conn.execute(
-            "SELECT r.shard_position, r.ordinal, MIN(t.step) FROM step_trace t "
-            "JOIN run_segment s ON s.segment_id = t.segment_id "
-            "JOIN trace_row r ON r.trace_id = t.trace_id "
-            "WHERE s.name = ? AND t.step <= ? GROUP BY r.shard_position, r.ordinal "
-            "ORDER BY r.shard_position, r.ordinal",
+            _TRACE_DOCUMENTS,
             (segment, upper),
         ):
             yield ConsumedDocument(r[0], r[1], r[2])

@@ -570,7 +570,9 @@ class Store(IntegrityMixin):
         except BaseException:
             conn.close()
             raise
-        return cls(conn, target, readonly)
+        store = cls(conn, target, readonly)
+        store._immutable = readonly and immutable
+        return store
 
     def close(self) -> None:
         """Close the store. A writable store first folds its write-ahead log into

@@ -73,12 +73,14 @@ from ..errors import (
     MapCountMismatch,
     MapDigestMismatch,
     StoredDigestMismatch,
+    StoreWrittenDuringQuery,
     TraceRowSegmentMismatch,
     TraceSampleCountMismatch,
 )
 from . import artifact_files
+from ._columns import ColumnMixin
 from ._core import DiskState
-from ._reads import ReadMixin, parent_missing
+from ._reads import parent_missing
 from .views import FILE_ABSENT, FILE_NONE, FILE_PARTIAL, FILE_PRESENT, MissingFile
 
 _FILE_KINDS = (v.KIND_JSONL, v.KIND_SHARD)
@@ -104,7 +106,7 @@ def _read_once(kind: str, path: Path) -> DiskState:
     return DiskState(FILE_PRESENT, str(path), shard.document_count, shard.digest, shard.unreadable)
 
 
-class IntegrityMixin(ReadMixin):
+class IntegrityMixin(ColumnMixin):
     # ------------------------------------------------------------------------------
     # Scope: a set of artifacts and their ancestor closure
     # ------------------------------------------------------------------------------
@@ -299,6 +301,7 @@ class IntegrityMixin(ReadMixin):
         artifacts in the closure."""
         artifacts, segments = self._scope(instance_ids, models)
         conn = self._conn
+        self._checked = tuple(a["instance_id"] for a in artifacts if a["kind"] == v.KIND_JSONL)
 
         bound: list[tuple[sqlite3.Row, sqlite3.Row]] = []
         bindings_of: dict[int, list[sqlite3.Row]] = {}
@@ -340,11 +343,16 @@ class IntegrityMixin(ReadMixin):
                     derivation=binding["derivation"],
                 )
 
+        listed = None if instance_ids is None else [a["artifact_id"] for a in artifacts]
+        sound, disks = self._read_ahead(artifacts, segments, listed)
+
         # 3. parents (plan 2.2(c))
-        self._check_parents(None if instance_ids is None else [a["artifact_id"] for a in artifacts])
+        if "parents" not in sound:
+            self._check_parents(listed)
 
         # 4. trace counts (plan 2.2(e), 3.4)
-        self._check_traces(segments)
+        if "traces" not in sound:
+            self._check_traces(segments)
 
         # 5. the files: the registered digest against the file on disk, then a
         #    binding's declared count against the records of a file that has its
@@ -356,7 +364,9 @@ class IntegrityMixin(ReadMixin):
                 continue
             if artifact["kind"] not in _FILE_KINDS or artifact["path"] is None:
                 continue
-            disk = _read_once(artifact["kind"], self._disk_path(artifact["path"]))
+            disk = disks.get(artifact["artifact_id"])
+            if disk is None:
+                disk = _read_once(artifact["kind"], self._disk_path(artifact["path"]))
             if disk.state == FILE_PARTIAL:
                 raise ArtifactDigestMismatch(
                     f"one of the two files of shard {artifact['instance_id']} is gone "
@@ -406,6 +416,43 @@ class IntegrityMixin(ReadMixin):
             if self.file_state(artifact["instance_id"]) == FILE_PRESENT:
                 self._check_record_numbers(artifact, binding, name(binding))
         self._check_blend_digests(segments)
+
+    def _read_ahead(
+        self, artifacts: list[sqlite3.Row], segments: dict[int, int] | None, listed: list[int] | None
+    ) -> tuple[set[str], dict[int, DiskState]]:
+        """Checks 3 and 4 and the reads of check 5, run at the same time. It only says
+        what is sound: a check that found anything, or could not be made, is made again
+        by ``check_integrity`` at its place, so that the fault raised and the order of
+        the faults are those of the checks one after another. The first value names the
+        checks that found nothing; the second holds the files that could be read."""
+
+        def found_nothing(name: str, check, argument):
+            def task(store):
+                try:
+                    check(store, argument)
+                except Exception:  # raised again, in its turn, by check_integrity
+                    return None
+                return name
+            return task
+
+        def read(artifact_id: int, kind: str, path: Path):
+            def task(_store):
+                try:
+                    return artifact_id, _read_once(kind, path)
+                except Exception:  # raised again, in its turn, by check_integrity
+                    return artifact_id, None
+            return task
+
+        tasks = [found_nothing("parents", IntegrityMixin._check_parents, listed),
+                 found_nothing("traces", IntegrityMixin._check_traces, segments)]
+        tasks += [read(a["artifact_id"], a["kind"], self._disk_path(a["path"]))
+                  for a in artifacts if a["kind"] in _FILE_KINDS and a["path"] is not None]
+        try:
+            done = self.read_together(tasks)
+        except (StoreWrittenDuringQuery, sqlite3.Error):
+            return set(), {}
+        return ({name for name in done[:2] if name is not None},
+                {artifact_id: disk for artifact_id, disk in done[2:] if disk is not None})
 
     # ------------------------------------------------------------------------------
     # Checks 6 to 9
