@@ -183,15 +183,11 @@ def test_the_sides_file_names_the_shard_on_neither_side_and_the_others_on_both(r
 # --- What verify says ---------------------------------------------------------------------------
 
 
-def test_nothing_differs_beside_the_emptied_shard(repaired):
+def test_the_multisets_read_equal_beside_the_emptied_shard(repaired):
     result = verification(repaired, repaired["sides"], "--mode", "seeded")
     assert result["unresolved_records"] == 0
-    # R1 carries the three planted lines that are no record, so it is never "equal".
-    assert [(e["artifact"], e["equal"]) for e in result["releases"]] == [("R1", None), ("R2", True)]
-    assert (result["multisets"], result["differing_records"]) == ("not compared", 0)
-    noted = [d["artifact"] for d in result["differences"]]
-    assert noted == ["R1", "set/shard-A"], noted
-    assert "3 lines of the repaired file and 3 of the reference file" in result["differences"][0]["note"]
+    assert [(e["artifact"], e["equal"]) for e in result["releases"]] == [("R1", True), ("R2", True)]
+    assert (result["multisets"], result["differing_records"]) == (v.SIDES_EQUAL, 0)
 
 
 def test_the_digests_read_equal_in_seeded_mode_beside_the_emptied_shard(repaired):
