@@ -15,6 +15,7 @@ import os
 import random
 import sqlite3
 from pathlib import Path
+from unittest import mock
 
 import pytest
 import ww_world
@@ -27,6 +28,7 @@ from waterwhite.errors import StoreWrittenDuringQuery
 from waterwhite.records import EdgeInput, EdgeRecord, HarnessLog, MapRow, SnapshotShard
 from waterwhite.store import _columns
 from waterwhite.store._integrity import IntegrityMixin
+from waterwhite.store._reading import Reading
 from waterwhite.store.store import Store
 from waterwhite.store.views import StoredEdge
 
@@ -174,15 +176,21 @@ def _each(store, request, made: dict[str, str], reference: bool) -> dict:
 
 
 def _compare(path: Path, made: dict[str, str], first: int | None = None, **how) -> None:
-    """The first ``first`` of the requests, or all of them, put both ways."""
+    """The first ``first`` of the requests, or all of them, put every way: record by
+    record, by kinds, and by kinds out of the store's one reading of its tables."""
     store = Store.open(path, readonly=True, **how)
+    read_at_once = Store.open(path, readonly=True, **how)
     try:
         for request in _asked(store)[:first]:
             asked = (request.source, request.records)
             assert _each(store, request, made, False) == _each(store, request, made, True), asked
-            assert _answers(store, request, False) == _answers(store, request, True), asked
+            stated = _answers(store, request, True)
+            assert _answers(store, request, False) == stated, asked
+            with mock.patch.object(_columns, "TOGETHER_FROM_BYTES", 0):
+                assert _answers(read_at_once, request, False) == stated, asked
     finally:
         store.close()
+        read_at_once.close()
 
 
 # --- The damages -------------------------------------------------------------------
@@ -385,10 +393,18 @@ def test_a_change_the_connection_has_not_committed_is_read_as_it_sees_it(built):
         store.close()
 
 
-def test_reading_side_by_side_answers_the_same(built, side_by_side):
+def test_the_checkpoint_is_answered_out_of_the_one_reading(built, side_by_side, monkeypatch):
+    """So that the comparisons above compare the reading, not only the statements."""
     folder, made = built
-    _compare(folder / "store.db", made)
-    _compare(_damaged(folder, [_relabelled(folder, made)]), made, immutable=True)
+    used = []
+    for name in ("records", "states", "documents", "parents_sound", "traces_sound"):
+        real = getattr(Reading, name)
+        monkeypatch.setattr(Reading, name,
+                            lambda *a, _real=real, _name=name: used.append(_name) or _real(*a))
+    store = Store.open(folder / "store.db", readonly=True)
+    coverage.answer(store, "E@6", requests.withdraw(store, "A"))
+    store.close()
+    assert set(used) == {"records", "states", "documents", "parents_sound", "traces_sound"}
 
 
 @pytest.mark.parametrize("artifact", ("R", "shard-R", "E@6"))
