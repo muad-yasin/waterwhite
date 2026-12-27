@@ -289,6 +289,30 @@ def test_one_damaged_record_among_equals(built, damage):
             _compare(_damaged(folder, statements), made, first=2)  # A and Z
 
 
+# Two different values no list has, or no column should hold, on two records of one group:
+# they are not to count as the same.
+ODD_PAIRS = {
+    "words": ("UPDATE edge SET label='sure' WHERE edge_id=?", "UPDATE edge SET parent_mode='some' WHERE edge_id=?"),
+    "one word each": ("UPDATE edge SET derivation='guess' WHERE edge_id=?",
+                      "UPDATE edge SET verification='maybe' WHERE edge_id=?"),
+    "used": ("UPDATE edge_input SET used='' WHERE edge_id=?", "UPDATE edge_input SET used='x' WHERE edge_id=?"),
+    "selected": ("UPDATE edge_input SET selected='x' WHERE edge_id=?", "UPDATE edge_input SET selected='' WHERE edge_id=?"),
+    "generation": ("UPDATE edge SET is_generation='x' WHERE edge_id=?", "UPDATE edge SET is_generation='1' || 'a' WHERE edge_id=?"),
+    "job": ("UPDATE edge SET job_name=x'01' WHERE edge_id=?", "UPDATE edge SET job_name=x'' WHERE edge_id=?"),
+}
+
+
+@pytest.mark.parametrize("pair", ODD_PAIRS)
+def test_two_odd_values_are_not_counted_as_the_same(built, pair):
+    folder, made = built
+    at = _ids(folder / "store.db", made)
+    for group in (("G", 1, 2), ("G", 5, 6), ("H", 1, 2), ("U", 1, 2)):
+        name, first, second = group
+        for order in ((first, second), (second, first)):
+            statements = [(sql, (at[name, line]["edge"],)) for sql, line in zip(ODD_PAIRS[pair], order)]
+            _compare(_damaged(folder, statements), made, first=2)
+
+
 @pytest.mark.parametrize("seed", range(3))
 def test_several_damages_at_once(built, seed):
     folder, made = built

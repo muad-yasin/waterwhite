@@ -108,15 +108,22 @@ def _row_count(store, *, segment_id: int) -> int:
 
 def _head_code(column: str, words: Sequence[str]) -> str:
     """A number for each word of a closed list, from 1, and 0 for NULL. Any other value
-    gives NULL, which leaves the column unread."""
+    gives NULL."""
     listed = " ".join(f"WHEN '{word}' THEN {number}" for number, word in enumerate(words, 1))
     return f"CASE WHEN {column} IS NULL THEN 0 ELSE CASE {column} {listed} END END"
 
 
-# What an edge holds that is a word of a closed list, or a truth value, as one number.
+def _truth(column: str) -> str:
+    """A truth value as 1 or 0, and as a text, which leaves the column unread, when it
+    is no whole number."""
+    return f"CASE typeof({column}) WHEN 'integer' THEN {column} <> 0 ELSE '?' END"
+
+
+# What an edge holds that is a word of a closed list, as one number; a word no list has
+# leaves the column unread, so that two such words never count as the same.
 _HEAD = (
-    f"1 + ({_head_code('e.derivation', v.DERIVATIONS)}) + 16 * ({_head_code('e.verification', v.VERIFICATIONS)}) "
-    f"+ 256 * ({_head_code('e.label', v.LABELS)}) + 4096 * ({_head_code('e.parent_mode', v.PARENT_MODES)})"
+    f"coalesce(1 + ({_head_code('e.derivation', v.DERIVATIONS)}) + 16 * ({_head_code('e.verification', v.VERIFICATIONS)}) "
+    f"+ 256 * ({_head_code('e.label', v.LABELS)}) + 4096 * ({_head_code('e.parent_mode', v.PARENT_MODES)}), '?')"
 )
 
 
@@ -243,17 +250,16 @@ class ColumnMixin(ReadMixin):
         return Edges(*self._columns(
             "c h g j",
             f"SELECT e.child_id AS c, {_HEAD} AS h, "
-            "CASE typeof(e.is_generation) WHEN 'integer' THEN e.is_generation <> 0 END AS g, "
-            "CASE typeof(e.job_name) WHEN 'text' THEN e.job_name <> '' WHEN 'null' THEN 0 END AS j "
+            f"{_truth('e.is_generation')} AS g, "
+            "CASE typeof(e.job_name) WHEN 'text' THEN e.job_name <> '' WHEN 'null' THEN 0 ELSE '?' END AS j "
             "FROM occurrence c JOIN edge e ON e.child_id = c.occurrence_id WHERE c.artifact_id = ?",
             (self._artifact_id(instance_id),)))
 
     def input_columns(self, instance_id: str) -> Inputs:
         return Inputs(*self._columns(
             "c n p u s a",
-            "SELECT e.child_id AS c, i.position AS n, i.occurrence_id AS p, "
-            "CASE typeof(i.used) WHEN 'integer' THEN i.used <> 0 END AS u, "
-            "CASE typeof(i.selected) WHEN 'integer' THEN i.selected <> 0 END AS s, "
+            f"SELECT e.child_id AS c, i.position AS n, i.occurrence_id AS p, {_truth('i.used')} AS u, "
+            f"{_truth('i.selected')} AS s, "
             "ifnull(a.artifact_id, -1) AS a "
             "FROM occurrence c JOIN edge e ON e.child_id = c.occurrence_id "
             "JOIN edge_input i ON i.edge_id = e.edge_id "
