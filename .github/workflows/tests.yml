@@ -45,3 +45,9 @@ jobs:
           WATERWHITE_EXPECT_INSTALLED: "1"
         run: |
           "$RUNNER_TEMP/venv/bin/python" -m pytest -o pythonpath=. -q -p no:cacheprovider -m "not slow" -rfEs tests
+      - name: The Parquet tests, with the optional dependency
+        env:
+          WATERWHITE_EXPECT_INSTALLED: "1"
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" -m pip install "pyarrow>=16"
+          "$RUNNER_TEMP/venv/bin/python" -m pytest -o pythonpath=. -q -p no:cacheprovider -rfEs tests/capture/test_parquet.py tests/capture/test_parquet_optional.py
