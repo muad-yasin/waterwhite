@@ -138,8 +138,13 @@ changes underneath is not registered.
   The whole call raises `InvalidRecord` naming the line, and nothing is written.
   It is not passed over as a line with no text, because it holds text.
 
-Capture does not judge whether a file is a corpus. A file of lines that hold no
-text is registered as that many occurrences with no fingerprint.
+A file with lines that are not blank and **not one** text in the field is
+refused ("input not read"): it is almost always read with the wrong `text_field`,
+and a file once registered cannot be registered again with another. Pass
+`allow_no_text=True` where such a file is meant. A file of blank lines, or with
+some lines without text among others, is registered; docs/recovery.md, "Lines
+that cannot be read", says what the unread lines then cost. `import_jsonl`
+refuses neither.
 
 `capture.scan_jsonl(path, normaliser=..., text_field="text")` does this reading on
 its own and returns the count, the digest and the occurrences.

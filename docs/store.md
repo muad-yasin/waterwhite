@@ -57,7 +57,7 @@ store.close()                                          # or: with Store.open(...
   `foreign_keys=ON`.
 - The schema is versioned in `meta.schema_version` and migrated one step at a time
   (`_migrate.STEPS`: version n is reached from n - 1 by step n; each step and its
-  version row are one transaction). The schema is at version 5. Step 1 is
+  version row are one transaction). The schema is at version 6. Step 1 is
   `schema.sql`; step 2 is `schema_2.sql`: a harness log gains the column `harness`
   (empty for every log written before, so after migration such a log establishes
   no bound: DECISIONS.md D-27), and the index over a shard's maps is
@@ -77,6 +77,10 @@ store.close()                                          # or: with Store.open(...
   (`Store.recheck_shard_files`, the command `check`), written at registration for a shard registered by
   this version. A shard already stored has no row: a negative answer that rests on its map, with its
   files not at their place, is not given until the check has passed (`ShardFilesNotChecked`, exit 3).
+  Step 6 is `schema_6.sql`: the table `file_text` holds, for each JSONL file, the text field it was read
+  with and how many lines that are not blank gave no text, and `weak_link` the recovered links held
+  weak since the migration (docs/recovery.md, "Lines that cannot be read"). The step reads again the
+  files that hold a line without a fingerprint; its time grows with their size.
   While a migration is under way, or was killed in a later step, `meta` also holds `migration_unsaid`, the versions of the committed steps whose note has not been given. `create` runs every step, so a new store
   and a migrated one hold the same schema. `open` runs the missing steps; a
   read-only open of a store that needs a step is refused (`Refused`), and so is the open

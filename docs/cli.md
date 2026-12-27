@@ -112,7 +112,7 @@ Creates a store. It lists the joins the tool ships as verified (below), or, with
   "a file already exists at the store path"). The file is left as it was.
 - A folder that does not exist is refused (exit 4, "write refused").
 
-Output: `{"created": <path>, "schema_version": 5, "normaliser": ..., "verified_joins": [[tag, type, class], ...]}`.
+Output: `{"created": <path>, "schema_version": 6, "normaliser": ..., "verified_joins": [[tag, type, class], ...]}`.
 
 ## compare-hand-off
 
@@ -483,6 +483,12 @@ of such a shard, with its files not at their place, exits with 3 and the name "s
 not checked" and prints no answer. A listing, `report` or `verify` prints what it can: each answer that rests on such a shard is left out and named in `withheld` (`artifact`, `instance`, `kind`, `error`, `shard`, `state`, `reason`; the key is present only when there is one), a shard that answers "contains" is not judged document by document (its report entry is "unresolved", with nothing removed), and the command exits with 3 after printing, with the same error on standard error. With the files at their place the query's loud checks read
 them as before. A shard that "failed" stays failed: the registered digest names those bytes.
 
+`unread_files` and `weak_links` are present only when the store has them:
+`unread_files` lists each JSONL file with lines that were not read (`name`,
+`unread_lines`, `read_again`), and `weak_links` each file whose recovered links
+are held weak (`artifact`, `links`); docs/recovery.md, "Lines that cannot be
+read".
+
 ## migrate
 
 ```
@@ -498,7 +504,12 @@ ran steps, `"migrated": {"from", "to", "note"}`: from version 4 on the note says
 stored harness log now reads as not compared, so that a clean answer past a generation step
 reads "may contain" until `compare-hand-off` is given the texts; from version 5 on, that every
 shard reads as not checked, so that a negative answer resting on the map of a shard whose files
-are not at their place is not given until `check` has read them. Step 5 also writes the segment
+are not at their place is not given until `check` has read them. Step 6 reads again every JSONL
+file that holds a line without a fingerprint. Where a file has lines that are not blank and gave
+no text, or is away or changed, recovered links made before are held weak (their records read
+"may contain"); the output then has `unread_files` and `weak_links` (as `check` prints them) and
+the note says how to clear them: run the recovery again with every input read in full
+(docs/recovery.md, "Lines that cannot be read"). With no such line nothing changes. Step 5 also writes the segment
 of every trace row and indexes it (its time grows with the rows of the store's traces). Any other command that opens
 a store for writing and has to migrate it adds the same `"migrated"` entry to its output. The
 refusals are those of opening a store (a migration that is killed in a later step leaves the versions of the steps that committed in `meta`, as `migration_unsaid`, and the next run that finishes names them in its note; a process killed after the last step committed and before the note was printed loses the note; a library call that is told of nothing leaves no record): "not a store", "store of a newer schema
@@ -667,7 +678,7 @@ Exit codes of `recover`:
 | 1 | a command line that cannot be carried out ("usage"): a missing flag, both tokenizer flags, a mode that needs a tokenizer and has none, flags of a log with no log, a value that is not JSON. Also "tokenizer failed": the tokenizer command could not be started, ended early, gave no reply in time or answered with something that is not token ids; the entry point could not be imported or raised |
 | 2 | "not a store"; "store of a newer schema version"; an `--input` of `recover shard` that is not registered ("request refused"); a shard whose index is not the documented layout ("unsupported format") |
 | 3 | a registered file that no longer has the digest it was registered with ("artifact digest mismatch"); a file whose line count differs from the store's records ("map count mismatch"); a record that no longer matches the digest the store holds of it ("stored digest mismatch"); records not numbered as the binding declares ("locator domain mismatch"); two digests for one array of a blend ("cache digest conflict") |
-| 4 | a write the recovery or the store refuses: "invalid record" (a file or shard that is not registered, a name that is taken, a log that does not fit, an edge or a verified map that would be replaced, settings that contradict each other), "unknown normaliser", "declared count mismatch", "declared digest mismatch", "drop already recorded" |
+| 4 | a write the recovery or the store refuses: "invalid record" (a file or shard that is not registered, a name that is taken, a log that does not fit, an edge or a verified map that would be replaced, settings that contradict each other), "input not read" (a file with lines that are not blank and not one text in the field), "unknown normaliser", "declared count mismatch", "declared digest mismatch", "drop already recorded" |
 
 Nothing is written when a command exits with a code other than 0, with one
 exception: `recover sanitizer` makes two writes, the edges and then the drops,
@@ -678,7 +689,8 @@ the drops.
 
 ```
 waterwhite recover file <path> --name NAME --store FILE
-        [--role intermediate|release|import] [--text-field FIELD] [--dry-run]
+        [--role intermediate|release|import] [--text-field FIELD] [--allow-no-text]
+        [--dry-run]
 ```
 
 Registers a JSONL file found afterwards, with no recorded producing step.
@@ -690,6 +702,9 @@ Registers a JSONL file found afterwards, with no recorded producing step.
   `import` for a text-only import from outside the pipeline. A listing names a
   found release among the releases it covers.
 - `--text-field` names the field of a line that holds its text (default `text`).
+- A file with lines that are not blank and not one text in that field is refused
+  ("input not read", exit 4): it is almost always the wrong field.
+  `--allow-no-text` registers it all the same.
 
 Output: `{"artifact", "role", "already_registered", "instance", "records", "content_digest", "dry_run"}`.
 `already_registered` says whether the name was taken before the call. With
@@ -737,7 +752,7 @@ Output, the fields of `RecoveryResult` (docs/recovery.md section 7):
 {"kind": "copy step", "step": {"name": "...", "version": "...", "param_digest": "..."},
  "artifact": "chunk", "instance": "...", "outcome": "record-level", "reason": null,
  "records": 5, "recovered": 3, "candidates": 1, "no_edge": 1, "no_text": 1, "surplus": 0,
- "collisions_rejected": 0, "drops": 0, "input_lines_unaccounted": null,
+ "unread_input_lines": 0, "weak_links_cleared": 0, "collisions_rejected": 0, "drops": 0, "input_lines_unaccounted": null,
  "edges_written": 4, "drops_written": 0, "links_written": 0, "wrote_nothing": false,
  "members_linked": [], "files_read": ["chunk", "src/A", "src/B"], "dry_run": false}
 ```
@@ -746,6 +761,12 @@ Output, the fields of `RecoveryResult` (docs/recovery.md section 7):
 the copies of a text the later file holds more often than the named inputs do:
 an input was not named, and no copy of that text is given a parent. A second run
 writes nothing (`wrote_nothing` true).
+
+While a named input has a line that is not blank and gives no text,
+`unread_input_lines` counts them, `reason` names the files and line numbers, and
+no record gets an edge (`recover sanitizer` too, where the log does not name the
+line). An input with such lines and not one text is refused ("input not read",
+exit 4). docs/recovery.md, "Lines that cannot be read".
 
 ### recover sanitizer
 
@@ -1037,6 +1058,11 @@ read-only and writes nothing. The JSON form is in `docs/interfaces.md` section 7
   successor, and its files are compared like those of a kept or rewritten artifact; a
   mixture that reads it is read as one the report leaves unresolved, with a reason of
   its own.
+- A line of a compared JSONL file that is not blank and gives no text in the
+  field is never "equal": it could hold any text. The file's entry in `releases`
+  has `equal` null (or false where the lines that were read differ),
+  `differences` names it with a note "not compared: N lines ...", `multisets`
+  reads "not compared" (or "differ"), and `--require-held` does not hold.
 - The report is read for `form`, `request`, each artifact's `artifact`, `instance`,
   `kind`, `action` and `successor` (null allowed), `rows_in_successor` and
   `documents_in_successor` of a rewritten artifact, the artifacts named in `withheld` (a report that carries any never holds), the shards under

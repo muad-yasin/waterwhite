@@ -346,6 +346,13 @@ Parent modes (plan 3.1):
   The other copies decide what a rebuild does later, not this answer. An "any"
   edge with no selected parent is read as a candidate set.
 
+**A recovered edge held weak** (a store migrated to version 6 that has JSONL
+lines that were not read; docs/recovery.md, "Lines that cannot be read") is not
+walked and shows nothing, for the requested source or against it: the record
+fails (b), and the missing link names the unread files. A record with no edge
+names them as well, since no recovery links a record while a named input has
+such a line.
+
 ## 6. Generation edges
 
 A generation edge names the records its job was handed. A handed record the output

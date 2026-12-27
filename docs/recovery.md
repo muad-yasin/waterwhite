@@ -78,7 +78,8 @@ result alone comes back, with `dry_run` true.
 
 ## 2. Registering a file found afterwards
 
-`register_found_file(store, path, *, name, role="intermediate", text_field="text")`
+`register_found_file(store, path, *, name, role="intermediate", text_field="text",
+allow_no_text=False)`
 registers a file that has no recorded producing step and returns its instance id.
 
 `role` is the place the file has in the pipeline: "intermediate" (a chunk file, a
@@ -166,10 +167,48 @@ Both recoveries use one rule (plan 3.1 "Fingerprint", 3.2).
    one later file: a text one input holds once and two later files hold once
    each is not seen as surplus by either call.
 
-A line that holds no text (a blank line, a line that does not parse, a text that
-is empty after the normaliser) has no fingerprint and gets no edge. The result
-counts it in `no_edge` and in `no_text`. The text of a line is read by
-`capture.line_text`, the one definition in the tool.
+A line of the later file that holds no text (a blank line, a line that does not
+parse, a text that is empty after the normaliser) has no fingerprint and gets no
+edge. The result counts it in `no_edge` and in `no_text`. The text of a line is
+read by `capture.line_text`, the one definition in the tool.
+
+### Lines that cannot be read
+
+A line of a **named input** that is not blank and gives no text (no JSON, not an
+object, no such field, not a string, not UTF-8) could hold any text. While one
+named input has such a line, **no record of the later file gets an edge**: the
+candidates that were found may not be all of them. A blank line, and a text that
+is empty after the normaliser, are known to hold nothing and change nothing. For
+a sanitizer, a line that its log names as skipped does not count, nor one the
+store already holds as a skip of the same step (from a map recovery that read the
+log).
+
+What this costs: one unparseable line in one input leaves every record of the
+later file at "may contain" for every source.
+
+The way out:
+
+1. The result names each file with such lines, how many, and the first line
+   numbers (`reason`, `unread_input_lines`).
+2. Repair those lines in a copy of the file, or check that the text field is the
+   right one. Register the repaired file under a new name (a source revision:
+   `capture.ingest_jsonl` with a new member name).
+3. Run the same recovery again with the repaired file in place of the old one and
+   every other input. No edge was written before, so the run writes them now.
+
+An input with such lines and not one readable text is refused ("input not read").
+
+**Stores made before schema version 6** could hold a "recovered" or "candidates"
+edge that left such a line out, and the store never recorded which files a
+recovery was given. The migration reads every file that holds a line without a
+fingerprint. If all such lines are blank, nothing changes. Otherwise every
+recovered edge made before (other than one whose only unread file is its own
+later file) is **held weak**: its record reads "may contain". A file that is
+away or changed at the migration counts as unread. `waterwhite migrate` and
+`waterwhite check` name the unread files and the files that hold weak links.
+Running a recovery again, with every input read in full, replaces the weak edges
+it writes anew (`weak_links_cleared`). Name every input the step can have read:
+the store does not know the earlier list.
 
 **Only the named files are searched.** The caller says which registered files the
 step can have read. The rest of the store is not looked at, and nothing is ever
@@ -188,7 +227,9 @@ not this package's:
   does it counts as a link to other sources. Identical texts inside one source
   are such a case: the link decides a request about that source and cannot decide
   a request narrowed to one of the twins;
-- a record with no edge fails the proof at that record, for every source.
+- a record with no edge fails the proof at that record, for every source;
+- a recovered edge held weak since a migration does the same ("Lines that
+  cannot be read").
 
 ## 4. A copy step
 
@@ -332,12 +373,14 @@ Every call returns a `RecoveryResult`.
 | `candidates` | records that got a "candidates" edge |
 | `no_edge` | records that got no edge; `no_text` of them hold no text, `surplus` of them are copies of a text the later file holds more often than the named inputs do (section 3) |
 | `collisions_rejected` | candidate pairs with one fingerprint and different texts |
+| `unread_input_lines` | lines of the inputs that are not blank and gave no text; while above 0, no edge is written |
+| `weak_links_cleared` | edges held weak since a migration that this run replaced |
 | `drops` | the lines the log names |
 | `input_lines_unaccounted` | section 5; `None` for a copy step and for a degraded run |
 | `edges_written`, `drops_written`, `links_written` | what this run added to the store |
 | `members_linked` | the members a degraded run tied the file to |
 | `files_read` | every file the run opened: registered files by a registered name, the log by its path |
-| `wrote_nothing` | true when the three written counts are 0 |
+| `wrote_nothing` | true when the three written counts and `weak_links_cleared` are 0 |
 | `dry_run` | true for a call with `write=False`: nothing was written, and the three written counts are 0 whatever the store holds |
 
 `recovered + candidates + no_edge == records`. `to_json()` gives the same fields
@@ -409,6 +452,7 @@ refused, with the one exception named in section 8 (an interrupted run).
 | Error | When |
 |---|---|
 | "invalid record" (`InvalidRecord`) | a file that is not registered or is not a JSONL artifact; no possible input, one named twice, the later file named as its own input, the inputs given as one text; no step; a role a found file cannot have; a text read that does not give the stored fingerprint; a log row that cannot be used, a log that does not fit the file, a log with no file to read; an edge or a drop that would replace a stored one |
+| "input not read" (`InputNotRead`) | a file, to be registered or named as an input, with lines that are not blank and not one text in the field |
 | "drop already recorded" (`DropAlreadyRecorded`) | a sanitizer's log whose lines the store already holds as drops for a shard, or for the later file under another step name |
 | "unknown normaliser" (`UnknownNormaliser`) | `register_found_file` and `recover_copy_step` when the store's normaliser is not registered |
 | "artifact digest mismatch" (`ArtifactDigestMismatch`) | a file that no longer has the digest it was registered with |
@@ -431,9 +475,14 @@ Everything `capture.import_jsonl` and the store refuse applies as well.
   same `text_field`. Files registered with different fields are refused.
 - **A found file's role is the caller's word.** The store keeps the role it is
   given; nothing checks that a file registered as a release is one.
-- **A stored link is not improved.** A recovered edge or a drop cannot be
-  replaced by a later, better one (docs/store.md, "Limits"). That is why a
+- **A stored link is not improved.** A recovered edge (unless held weak) or a
+  drop cannot be replaced by a later, better one (docs/store.md, "Limits"). That is why a
   surplus copy gets no edge.
+- **One unread input line blocks a whole step** ("Lines that cannot be read").
+  The tool cannot be told that a line holds no record, except by a sanitizer's
+  log.
+- **A line in another field is not seen where the field is there too.** A line
+  whose `text_field` holds a string is read, whatever else it holds.
 - **The degraded link rests on a count** when it rests on the step's log
   (section 6).
 - **A dry run does not see the store's refusals** (section 8).
