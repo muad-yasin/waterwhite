@@ -88,7 +88,7 @@ The largest workload measured has 100,000 source records of generated data from 
 | 100,000 records, one worker | 1,562.6 | 446.6 |
 | 100,000 records, four workers | 2,748.4 | 522.4 |
 
-The store file for 100,000 source records was 125,243,392 bytes (about 125 MB). These figures hold for that workload on those machines and for nothing else. Conditions and the other figures: [docs/costs.md](docs/costs.md) and [docs/measurements.md](docs/measurements.md).
+On the tree of the first commit, the store file for 100,000 source records was 125,243,392 bytes (about 125 MB); the schema has changed since, and a store is larger today. These figures hold for that workload on those machines and for nothing else. Conditions and the other figures: [docs/costs.md](docs/costs.md) and [docs/measurements.md](docs/measurements.md).
 
 ## Install
 
