@@ -166,6 +166,12 @@ def nothing_starts(monkeypatch):
     def boom(*args, **kwargs):
         raise AssertionError("a plan of a build must not start anything")
 
+    # Imported while subprocess is itself: a default argument such as register_runs'
+    # ``runner=subprocess.run`` keeps what it saw at its module's first import, for
+    # every later test of the process.
+    for module in ("replica.fixture", "replica.runs", "replica.register_runs"):
+        importlib.import_module(module)
+
     monkeypatch.setattr(subprocess, "run", boom)
     monkeypatch.setattr(subprocess, "Popen", boom)
     monkeypatch.setattr(os, "system", boom)
