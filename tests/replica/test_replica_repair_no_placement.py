@@ -96,7 +96,8 @@ def test_the_shards_of_c_and_z_read_that_their_own_contents_are_clean_and_the_pl
 def test_the_multisets_read_not_compared_while_a_shard_both_builds_wrote_is_named_nowhere(repaired):
     result = verification(repaired, "--mode", "seeded")
     assert result["unresolved_records"] == 0
-    assert [(e["artifact"], e["equal"]) for e in result["releases"]] == [("R1", True), ("R2", True)]
+    # R1 carries the three planted lines that are no record, so it is never "equal".
+    assert [(e["artifact"], e["equal"]) for e in result["releases"]] == [("R1", None), ("R2", True)]
     assert (result["multisets"], result["differing_records"]) == ("not compared", 0)
     named = [d for d in result["differences"] if d["artifact"] == UNNAMED]
     assert len(named) == 1, [d["artifact"] for d in result["differences"]]
