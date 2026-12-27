@@ -410,3 +410,23 @@ def said_of(files) -> str:
     """The unread files of a message, the first five by name."""
     shown = ", ".join(file.said() for file in files[:5])
     return shown if len(files) <= 5 else f"{shown} and {len(files) - 5} more"
+
+
+class Statement(NamedTuple):
+    """A stored statement that lines of a recovery's input hold no record
+    (docs/recovery.md, "Lines that cannot be read"). ``artifact`` is the file the recovered
+    step wrote, ``input`` the file of the lines."""
+
+    artifact: str
+    step: str
+    input: str
+    lines: tuple[int, ...]
+
+    def to_json(self) -> dict:
+        return {"artifact": self.artifact, "step": self.step, "input": self.input,
+                "lines": list(self.lines)}
+
+    def said(self) -> str:
+        numbers = ", ".join(str(n) for n in self.lines)
+        return (f"{self.input} {'line' if len(self.lines) == 1 else 'lines'} {numbers} "
+                f"(stated to the recovery of {self.artifact}, step {self.step})")

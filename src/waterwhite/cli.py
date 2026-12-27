@@ -215,6 +215,11 @@ def build_parser() -> argparse.ArgumentParser:
         made.add_argument("--text-field", default="text", metavar="FIELD",
                           help="the field of a line that holds its text (default: text)")
 
+    def holds_no_record(made: argparse.ArgumentParser) -> None:
+        made.add_argument("--holds-no-record", action="append", default=[], metavar="ARTIFACT:LINES",
+                          help="state that these lines of an input, by number (151,205), hold no record "
+                               "although they cannot be read; the links then rest on your word")
+
     def step_flags(made: argparse.ArgumentParser, what: str) -> None:
         made.add_argument("--step-version", default=STEP_VERSION_NOT_RECORDED, metavar="VERSION",
                           help=f"the version of {what} (default: {STEP_VERSION_NOT_RECORDED!r})")
@@ -250,6 +255,7 @@ def build_parser() -> argparse.ArgumentParser:
     copy.add_argument("--input", action="append", default=[], metavar="ARTIFACT",
                       help="a registered file the step can have read; give every one")
     copy.add_argument("--step-name", required=True, metavar="NAME", help="the step's name")
+    holds_no_record(copy)
     step_flags(copy, "the step")
     text_field(copy)
     dry(copy)
@@ -259,6 +265,7 @@ def build_parser() -> argparse.ArgumentParser:
     sanitizer.add_argument("later", help="the registered file the sanitizer wrote")
     sanitizer.add_argument("--input", required=True, metavar="ARTIFACT",
                            help="the registered file the sanitizer read")
+    holds_no_record(sanitizer)
     sanitizer.add_argument("--log", default=None, metavar="FILE",
                            help="the sanitizer's own log of the lines it skipped")
     sanitizer.add_argument("--log-input", default=None, metavar="VALUE",
@@ -443,8 +450,8 @@ def _report_flagged(args: argparse.Namespace) -> tuple[dict, str]:
 
 
 def _unread_state(store) -> dict:
-    """The unread files and the links held weak, as ``migrate`` and ``check`` give them;
-    empty when there are none."""
+    """The unread files, the links held weak and the statements that lines hold no record,
+    as ``migrate`` and ``check`` give them; empty when there are none."""
     out: dict = {}
     files = store.unread_files()
     if files:
@@ -453,6 +460,9 @@ def _unread_state(store) -> dict:
     weak = store.weak_links_by_file()
     if weak:
         out["weak_links"] = [{"artifact": name, "links": count} for name, count in weak]
+    statements = store.statements()
+    if statements:
+        out["stated_no_record"] = [statement.to_json() for statement in statements]
     return out
 
 
@@ -664,6 +674,19 @@ def _recover_shard(args: argparse.Namespace) -> tuple[dict, str]:
     return out, _plain(out)
 
 
+def _no_record(values: Sequence[str]) -> dict[str, list[int]] | None:
+    """``--holds-no-record ARTIFACT:N[,N...]``, given as often as there are files."""
+    stated: dict[str, list[int]] = {}
+    for value in values:
+        name, separator, numbers = value.rpartition(":")
+        lines = numbers.split(",")
+        if not separator or not name or not all(n.isascii() and n.isdigit() for n in lines):
+            raise UsageError(f"--holds-no-record takes ARTIFACT:LINE[,LINE...], line numbers one by "
+                             f"one (src/Z:151,205); got {value!r}")
+        stated.setdefault(name, []).extend(int(n) for n in lines)
+    return stated or None
+
+
 def _recover_copy_step(args: argparse.Namespace) -> tuple[dict, str]:
     if not args.input:
         raise UsageError("recover copy-step needs --input ARTIFACT, once for every file the "
@@ -673,7 +696,7 @@ def _recover_copy_step(args: argparse.Namespace) -> tuple[dict, str]:
     with Store.open(_store_path(args), readonly=args.dry_run) as store:
         result = recovery.recover_copy_step(
             store, args.later, args.input, step=step, text_field=args.text_field,
-            write=not args.dry_run)
+            write=not args.dry_run, holds_no_record=_no_record(args.holds_no_record))
     out = result.to_json()
     return out, _plain(out)
 
@@ -686,7 +709,8 @@ def _recover_sanitizer(args: argparse.Namespace) -> tuple[dict, str]:
     with Store.open(_store_path(args), readonly=args.dry_run) as store:
         result = recovery.recover_sanitizer(
             store, args.later, args.input, step=step, log_path=args.log,
-            log_input=args.log_input, text_field=args.text_field, write=not args.dry_run)
+            log_input=args.log_input, text_field=args.text_field, write=not args.dry_run,
+            holds_no_record=_no_record(args.holds_no_record))
     out = result.to_json()
     return out, _plain(out)
 
@@ -1308,6 +1332,7 @@ def _unmet_conditions(made: dict, report: dict, *, sides_given: bool) -> list[st
 
 def _verification_text(made: dict) -> str:
     lines = [f"verification of {_request_text(made['request'])}, mode {made['mode']}",
+             *("  stated to hold no record: " + _statement_text(s) for s in made.get("stated_no_record", ())),
              f"  record multisets: {made['multisets']} ({made['differing_records']} differing records)",
              f"  shard digests: {made['per_shard_digests']}"]
     if made["unresolved_records"]:
@@ -1335,6 +1360,11 @@ def _request_text(request: dict) -> str:
     if request["records"]:
         text += f", records: {', '.join(request['records'])}"
     return text
+
+
+def _statement_text(statement: dict) -> str:
+    return (f"{statement['input']} lines {', '.join(str(n) for n in statement['lines'])} "
+            f"(recovery of {statement['artifact']}, step {statement['step']})")
 
 
 def _answer_text(answer: dict) -> str:
@@ -1377,6 +1407,8 @@ def _answer_text(answer: dict) -> str:
             lines.append("    steps: " + ", ".join(f"{s} {a} to {b}" for s, a, b in scope["steps"]))
         if scope["generation_edges"]:
             lines.append("    rests on the harness logs of: " + ", ".join(scope["generation_edges"]))
+        for statement in scope.get("stated_no_record", ()):
+            lines.append("    rests on a statement that lines hold no record: " + _statement_text(statement))
         lines.append(f"    records walked: {scope['walked']}")
     for note in answer["notes"]:
         lines.append(f"  note: {note}")
@@ -1426,6 +1458,8 @@ def _exact_rerun_text(restart: dict) -> list[str]:
 def _report_text(document: dict) -> str:
     counts = document["counts"]
     lines = [f"rebuild report under {_request_text(document['request'])}"]
+    for statement in document.get("stated_no_record", ()):
+        lines.append("stated to hold no record: " + _statement_text(statement))
     records = counts["records"]
     lines.append("records: " + ", ".join(f"{word} {records[word]}" for word in records)
                  + f"; removed {counts['records_removed']}")

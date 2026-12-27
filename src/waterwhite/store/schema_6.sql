@@ -22,3 +22,18 @@ CREATE TABLE file_text (
 CREATE TABLE weak_link (
     occurrence_id INTEGER PRIMARY KEY REFERENCES occurrence(occurrence_id)
 );
+
+-- A user's statement, given to one recovery, that a named line of one of its inputs holds no
+-- record although it cannot be read. The recovered links of that run rest on it, so it is kept
+-- with them and an answer of "does not contain" that rests on them names it.
+CREATE TABLE stated_no_record (
+    artifact_id       INTEGER NOT NULL REFERENCES artifact(artifact_id),  -- the file the step wrote
+    derivation        TEXT NOT NULL CHECK (derivation IN ('fingerprint', 'function')),
+    step_name         TEXT NOT NULL,
+    step_version      TEXT NOT NULL,
+    param_digest      TEXT NOT NULL,
+    input_artifact_id INTEGER NOT NULL REFERENCES artifact(artifact_id),
+    line              INTEGER NOT NULL CHECK (line >= 1),
+    PRIMARY KEY (artifact_id, derivation, step_name, step_version, param_digest,
+                 input_artifact_id, line)
+) WITHOUT ROWID;

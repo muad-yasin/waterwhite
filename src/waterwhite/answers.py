@@ -185,6 +185,9 @@ class Scope:
     harness_logs: tuple[LogEntry, ...] = ()
     walked: int = 0
     files_not_checked: tuple[str, ...] = ()
+    # The stored statements that input lines hold no record, of the recoveries whose links
+    # the proof walked (``store.views.Statement``). The negative rests on them.
+    stated_no_record: tuple = ()
 
     def to_json(self) -> dict:
         return {
@@ -197,6 +200,9 @@ class Scope:
             "harness_logs": [entry.to_json() for entry in self.harness_logs],
             "walked": self.walked,
             "files_not_checked": list(self.files_not_checked),
+            # Present only when there is one.
+            **({"stated_no_record": [s.to_json() for s in self.stated_no_record]}
+               if self.stated_no_record else {}),
         }
 
 

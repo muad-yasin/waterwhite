@@ -36,7 +36,8 @@ class RecoveryResult:
     ``unread_input_lines`` counts the lines of the inputs that are not blank and gave
     no text. While there is one, no record is linked (``no_edge``) and ``reason`` names
     the files and lines. ``weak_links_cleared`` counts the links held weak since a
-    migration that this run wrote anew.
+    migration that this run wrote anew. ``stated_no_record_lines`` counts the lines the
+    caller stated hold no record; the links of the run rest on that statement.
 
     ``collisions_rejected`` counts candidate pairs with equal fingerprints whose
     texts differ. ``drops`` counts the lines the step's log names as skipped.
@@ -79,6 +80,7 @@ class RecoveryResult:
     dry_run: bool = False
     unread_input_lines: int = 0
     weak_links_cleared: int = 0
+    stated_no_record_lines: int = 0
 
     @property
     def wrote_nothing(self) -> bool:
@@ -106,6 +108,7 @@ class RecoveryResult:
             "surplus": self.surplus,
             "unread_input_lines": self.unread_input_lines,
             "weak_links_cleared": self.weak_links_cleared,
+            "stated_no_record_lines": self.stated_no_record_lines,
             "collisions_rejected": self.collisions_rejected,
             "drops": self.drops,
             "input_lines_unaccounted": self.input_lines_unaccounted,

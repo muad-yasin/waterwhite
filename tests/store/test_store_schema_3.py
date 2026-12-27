@@ -134,6 +134,7 @@ def take_step_3_back(path: Path) -> None:
     try:
         raw.execute("DROP TABLE weak_link")  # step 6 taken back first
         raw.execute("DROP TABLE file_text")
+        raw.execute("DROP TABLE stated_no_record")
         raw.execute("DROP INDEX trace_row_segment_document")  # then step 5
         raw.execute("ALTER TABLE trace_row DROP COLUMN segment_id")
         raw.execute("DROP TABLE shard_files_check")

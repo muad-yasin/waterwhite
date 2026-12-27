@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 
 from .. import capture, ids
 from .. import vocabulary as v
-from ..errors import MapCountMismatch
+from ..errors import InvalidRecord, MapCountMismatch
 from ..records import EdgeInput, EdgeRecord, OccurrenceRef, StepRef
 from ._files import RegisteredFile
 
@@ -72,6 +72,7 @@ class Matched:
     collisions_rejected: int = 0
     named: set[tuple[int, int]] = field(default_factory=set)
     unread: tuple[UnreadInput, ...] = ()
+    stated: tuple[tuple[str, int], ...] = ()  # (input instance, line) stated to hold no record
 
 
 def stored_fingerprints(store, file: RegisteredFile) -> list[bytes | None]:
@@ -88,15 +89,28 @@ def stored_fingerprints(store, file: RegisteredFile) -> list[bytes | None]:
     return found
 
 
-def unread_lines(store, file: RegisteredFile, logged: Collection[int]) -> UnreadInput | None:
+def unread_lines(
+    store,
+    file: RegisteredFile,
+    logged: Collection[int],
+    stated: Collection[int] = (),
+) -> UnreadInput | None:
     """The lines of one input that were not read, leaving out those the step's own log
-    names as skipped. The store keeps no fingerprint for a line with no text, whatever
-    the reason, so those lines are read from the file. An input with such lines and not
-    one text is refused (``InputNotRead``)."""
+    names as skipped and those the caller states hold no record. A stated line that is
+    blank, holds a readable text or is not in the file is refused by name, so that a
+    wrong number never passes. The store keeps no fingerprint for a line with no text,
+    whatever the reason, so those lines are read from the file. An input with lines that
+    are not read and not one text is refused (``InputNotRead``), stated or not."""
     fingerprints = stored_fingerprints(store, file)
+    waiting = set(stated)
+    for line in sorted(waiting):
+        if not 1 <= line <= len(fingerprints):
+            raise _not_stated(file, line, f"the file has {len(fingerprints)} lines")
+        if fingerprints[line - 1] is not None:
+            raise _not_stated(file, line, "the line holds a readable text")
     if None not in fingerprints:
         return None
-    count, first, read = 0, [], 0
+    count, first, read, taken = 0, [], 0, 0
     number = 0
     for raw in file.stream():
         number += 1
@@ -109,7 +123,14 @@ def unread_lines(store, file: RegisteredFile, logged: Collection[int]) -> Unread
             raise file.stored_fingerprint_differs(number)
         if file.gives_text(raw):
             read += 1
-        elif raw.strip() and number not in logged:
+            if number in waiting:
+                raise _not_stated(file, number, "the line holds a readable text")
+        elif not raw.strip():
+            if number in waiting:
+                raise _not_stated(file, number, "the line is blank")
+        elif number in waiting:
+            taken += 1
+        elif number not in logged:
             count += 1
             if len(first) < 5:
                 first.append(number)
@@ -120,8 +141,15 @@ def unread_lines(store, file: RegisteredFile, logged: Collection[int]) -> Unread
             "records for",
             artifact=file.name,
         )
-    capture.require_read(file.name, count, read, file.text_field)
+    capture.require_read(file.name, count + taken, read, file.text_field)
     return UnreadInput(file.name, count, tuple(first)) if count else None
+
+
+def _not_stated(file: RegisteredFile, line: int, why: str) -> InvalidRecord:
+    return InvalidRecord(
+        f"{file.name} line {line} cannot be stated to hold no record: {why}",
+        artifact=file.name, line=line,
+    )
 
 
 def _lookup(
@@ -181,12 +209,14 @@ def match_records(
     step: StepRef,
     derivation: str,
     excluded: Collection[tuple[int, int]] = (),
+    stated: Collection[tuple[int, int]] = (),
 ) -> Matched:
     """Match every record of ``later`` against the records of ``earlier``.
 
     ``excluded`` names (place in ``earlier``, line) pairs that cannot be a parent:
-    the lines a step's own log says it wrote nothing for. Nothing is written
-    here; the caller hands the edges to the store."""
+    the lines a step's own log says it wrote nothing for. ``stated`` names (place,
+    line) pairs the caller states hold no record although they cannot be read.
+    Nothing is written here; the caller hands the edges to the store."""
     fingerprints = stored_fingerprints(store, later)
     wanted = {fingerprint for fingerprint in fingerprints if fingerprint is not None}
     table = _lookup(store, earlier, wanted, frozenset(excluded))
@@ -194,8 +224,10 @@ def match_records(
     found = Matched()
     found.unread = tuple(
         item for index, file in enumerate(earlier)
-        if (item := unread_lines(store, file, {line for i, line in excluded if i == index}))
+        if (item := unread_lines(store, file, {line for i, line in excluded if i == index},
+                                 {line for i, line in stated if i == index}))
     )
+    found.stated = tuple((earlier[index].instance_id, line) for index, line in sorted(stated))
     copies: dict[tuple[int, int], tuple[int, int]] = {}
     matched: list[tuple[int, tuple[tuple[int, int], ...]]] = []
     for raw in later.stream():

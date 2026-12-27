@@ -1424,14 +1424,24 @@ class Store(IntegrityMixin):
                 instance=instance, locator=locator,
             )
 
-    def add_recovered_edges(self, instance_id: str, edges: Sequence[EdgeRecord]) -> int:
+    def add_recovered_edges(
+        self,
+        instance_id: str,
+        edges: Sequence[EdgeRecord],
+        *,
+        statement: tuple[str, StepRef, Sequence[tuple[str, int]]] | None = None,
+    ) -> int:
         """Add edges derived after registration (plan 3.3). They never change an
         instance id, so none may be "stated", and their parents need not lie in
         the inputs of the artifact's step: a recovered edge may name any
         registered record (DECISIONS.md D-15). A child that has an edge keeps it:
         an equal edge is passed over, another one is refused. The one exception is a
         link held weak (schema_6.sql): a derived edge handed for that child takes its
-        place, equal or not. Returns how many weak links the call cleared."""
+        place, equal or not. Returns how many weak links the call cleared.
+
+        ``statement`` is (derivation, step, ((input instance, line), ...)): the lines
+        the caller states hold no record. It is written in the transaction of the edges,
+        so no link rests on a statement the store does not keep."""
         edges = tuple(edges)
         children: set[str] = set()
         for edge in edges:
@@ -1473,6 +1483,15 @@ class Store(IntegrityMixin):
                       f"{ref.key} already has an edge ({stored.derivation}); it is not replaced",
                       child=ref.key)
             self._write_edges(conn, resolver, instance_id, fresh)
+            if statement is not None:
+                derivation, step, lines = statement
+                for source, line in lines:
+                    source_id = self._artifact_id(source)
+                    _need(source_id is not None, f"artifact {source} is not registered")
+                    conn.execute(
+                        "INSERT OR IGNORE INTO stated_no_record VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (held["artifact_id"], derivation, step.name, step.version,
+                         step.param_digest, source_id, line))
         return cleared
 
     @staticmethod

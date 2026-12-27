@@ -599,6 +599,9 @@ def verify(store, report: Mapping, *, sides: Mapping | None = None, base=None,
     }
     if held_back:
         made["withheld"] = [w.to_json() for w in held_back]
+    statements = store.statements()
+    if statements:
+        made["stated_no_record"] = [statement.to_json() for statement in statements]
     return made
 
 

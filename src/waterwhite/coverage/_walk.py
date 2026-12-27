@@ -78,6 +78,9 @@ class Status:
     generation: bool = False
     jobs: tuple[str, ...] = ()
     sources: frozenset[str] = frozenset()
+    # CLEAR: the files whose recovered links, walked for this verdict, rest on a stored
+    # statement that input lines hold no record.
+    stated: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         # A verdict that is not CLEAR carries what it rests on. Checked here, once,
@@ -115,6 +118,7 @@ class Outcome:
     generation: bool = False
     jobs: tuple[str, ...] = ()
     walked: int = 0
+    stated: frozenset[str] = frozenset()
     # A checkpoint only (plan 2.4):
     basis: str | None = None
     untraced_steps: tuple[tuple[str, int], ...] = ()
@@ -149,6 +153,7 @@ class FileFacts:
     file_links: tuple[SourceLink, ...]
     record_links: bool
     has_weak: bool = False
+    stated: bool = False  # a recovery of this file was given a statement about input lines
 
 
 @dataclass(frozen=True)
@@ -172,6 +177,7 @@ class Tally:
         self.failing: Failing | None = None
         self.generation = False
         self.jobs: dict[str, None] = {}
+        self.stated: set[str] = set()
         self.walked = 0
 
     def add(self, status: Status) -> None:
@@ -184,6 +190,7 @@ class Tally:
             self.fail(status.failing)
         else:
             self.generation = self.generation or status.generation
+            self.stated.update(status.stated)
             for job in status.jobs:
                 self.jobs.setdefault(job)
 
@@ -205,6 +212,7 @@ class Tally:
             self.fail(outcome.failing)
         else:
             self.generation = self.generation or outcome.generation
+            self.stated.update(outcome.stated)
             for job in outcome.jobs:
                 self.jobs.setdefault(job)
 
@@ -213,20 +221,27 @@ class Tally:
             return Outcome(HOLDS, chain=self.holds, generation=self.holds_generation, walked=self.walked)
         if self.failing is not None:
             return Outcome(MAY, failing=self.failing, walked=self.walked)
-        return Outcome(CLEAR, generation=self.generation, jobs=tuple(self.jobs), walked=self.walked)
+        return Outcome(CLEAR, generation=self.generation, jobs=tuple(self.jobs), walked=self.walked,
+                       stated=frozenset(self.stated))
 
 
-def _merge_clear(statuses: Iterable[Status], *, generation: bool = False, job: str | None = None) -> Status:
+def _merge_clear(
+    statuses: Iterable[Status], *, generation: bool = False, job: str | None = None,
+    stated: Iterable[str] = (),
+) -> Status:
     jobs: dict[str, None] = {}
     if job is not None:
         jobs[job] = None
     sources: set[str] = set()
+    files = set(stated)
     for status in statuses:
         generation = generation or status.generation
         for name in status.jobs:
             jobs.setdefault(name)
         sources.update(status.sources)
-    return Status(CLEAR, generation=generation, jobs=tuple(jobs), sources=frozenset(sources))
+        files.update(status.stated)
+    return Status(CLEAR, generation=generation, jobs=tuple(jobs), sources=frozenset(sources),
+                  stated=frozenset(files))
 
 
 class Session:
@@ -350,6 +365,7 @@ class Session:
                 file_links=store.file_source_links(instance_id),
                 record_links=record_links,
                 has_weak=has_edges and store.has_weak_links(instance_id),
+                stated=has_edges and store.has_statements(instance_id),
             )
             self._facts[instance_id] = facts
         return facts
@@ -469,7 +485,8 @@ class Session:
                 f"{self.name(ref.instance_id)}:{ref.locator} has no recorded origin: no edge and "
                 f"no ingested revision{beside}{self._unread_beside(ref)}",
             ))
-        return _merge_clear(found)
+        rests = (ref.instance_id,) if facts.stated and edge is not None else ()
+        return _merge_clear(found, stated=rests)
 
     def _unread_beside(self, ref: OccurrenceRef) -> str:
         """The files whose unread lines may be why a record has no link: no recovery
@@ -662,12 +679,14 @@ class Session:
                     model=log.model,
                     harness=log.harness,
                 )
+            rests: set[str] = set()
             if self.generating_model_on:
                 # Condition (h), after (g): the bound is established and the log is in hand.
-                failing = self._model_link(ref, edge, log, where)
+                failing = self._model_link(ref, edge, log, where, rests)
                 if failing is not None:
                     return Status(MAY, failing=failing)
-            return _merge_clear((*results, *(s for _, s in handed)), generation=True, job=log.job_name)
+            return _merge_clear((*results, *(s for _, s in handed)), generation=True, job=log.job_name,
+                                stated=rests)
         return _merge_clear((*results, *(s for _, s in handed)))
 
     def _why_no_bound(self, edge: StoredEdge, where: str) -> str:
@@ -700,7 +719,9 @@ class Session:
             return f"the generation edge of {where} is marked as having no established bound"
         return f"an input of the generation edge of {where} lies outside the hand-off of its job"
 
-    def _model_link(self, ref: OccurrenceRef, edge: StoredEdge, log, where: str) -> Failing | None:
+    def _model_link(
+        self, ref: OccurrenceRef, edge: StoredEdge, log, where: str, rests: set[str]
+    ) -> Failing | None:
         """Condition 2.2(h) for a generation edge whose bound is established and whose log is in
         hand: None when it holds, else the failing link. The model is read from the edge's
         STORED harness log, never from the job's own statement.
@@ -746,6 +767,7 @@ class Session:
                 return self._model_exposed(
                     checkpoint, model.text, job, f"the generating model {model.text} answers "
                     f'"{answers}" for this request')
+            rests.update(outcome.stated)
         return None
 
     def _model_exposed(self, checkpoint: Artifact, text: str, job: str, why: str) -> Failing:

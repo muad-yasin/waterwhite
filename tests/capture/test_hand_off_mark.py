@@ -47,13 +47,15 @@ def write_rows(path: Path, rows: list[dict]) -> None:
     path.write_bytes("".join(json.dumps(row) + "\n" for row in rows).encode("utf-8"))
 
 
-def build(tmp_path: Path, rows_a: list[dict] | None = None) -> SimpleNamespace:
+def build(tmp_path: Path, rows_a: list[dict] | None = None,
+          allow_no_text: bool = False) -> SimpleNamespace:
     w = SimpleNamespace(folder=tmp_path, db=tmp_path / "evidence.db")
     w.store = Store.create(w.db, normaliser=NORMALISER)
     write_rows(tmp_path / "sources/A.jsonl", rows_a if rows_a is not None else [{"id": "A-001", "text": TEXT_A}])
     write_rows(tmp_path / "sources/B.jsonl", [{"id": "B-001", "text": TEXT_B}])
     w.src_a = capture.ingest_jsonl(
-        w.store, tmp_path / "sources/A.jsonl", source="A", member="A/r1", revision="r1", name="src/A")
+        w.store, tmp_path / "sources/A.jsonl", source="A", member="A/r1", revision="r1", name="src/A",
+        allow_no_text=allow_no_text)
     w.src_b = capture.ingest_jsonl(
         w.store, tmp_path / "sources/B.jsonl", source="B", member="B/r1", revision="r1", name="src/B")
     w.ref_a = capture.occurrence(w.src_a, 1)
@@ -266,7 +268,8 @@ def test_a_refused_comparison_changes_nothing_and_never_names_a_text(tmp_path, c
 
 
 def test_a_record_that_holds_no_text_takes_only_a_text_that_is_empty_after_the_normaliser(tmp_path):
-    w = build(tmp_path, rows_a=[{"id": "A-001"}])  # a line with no text field: no fingerprint
+    # a line with no text field: no fingerprint; the file is meant to hold no text
+    w = build(tmp_path, rows_a=[{"id": "A-001"}], allow_no_text=True)
     try:
         register(w, without_texts(edge_for(w, [Handed(w.ref_a, "")])))
         assert mark(w) is False
@@ -349,6 +352,7 @@ def _step_back_to_version_3(db: Path) -> None:
     try:
         raw.execute("DROP TABLE weak_link")  # step 6 taken back first
         raw.execute("DROP TABLE file_text")
+        raw.execute("DROP TABLE stated_no_record")
         raw.execute("DROP INDEX trace_row_segment_document")  # then step 5
         raw.execute("ALTER TABLE trace_row DROP COLUMN segment_id")
         raw.execute("DROP TABLE shard_files_check")

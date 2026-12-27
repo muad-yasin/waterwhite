@@ -248,6 +248,7 @@ def checkpoint_outcome(walk: Session, artifact: Artifact) -> Outcome:
     exposure: tuple[int, int, str, str, tuple[Hop, ...]] | None = None
     holds_generation = False
     clear_generation = False
+    clear_stated: set[str] = set()
     jobs: dict[str, None] = {}
     walked = 0
     runs: list[str] = []
@@ -414,6 +415,7 @@ def checkpoint_outcome(walk: Session, artifact: Artifact) -> Outcome:
                 first.see(index, at, _RECORD, status.failing)
             else:
                 clear_generation = clear_generation or status.generation
+                clear_stated.update(status.stated)
                 for job in status.jobs:
                     jobs.setdefault(job)
 
@@ -429,5 +431,5 @@ def checkpoint_outcome(walk: Session, artifact: Artifact) -> Outcome:
         return Outcome(MAY, failing=first.failing, walked=walked, untraced_steps=tuple(untraced))
     return Outcome(
         CLEAR, generation=clear_generation, jobs=tuple(jobs), walked=walked,
-        runs=tuple(runs), steps=tuple(steps_scope),
+        runs=tuple(runs), steps=tuple(steps_scope), stated=frozenset(clear_stated),
     )

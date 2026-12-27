@@ -34,7 +34,7 @@ docs/recovery.md describes the rules in full.
 from __future__ import annotations
 
 import os
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 from .. import capture, ids, normalise
 from .. import vocabulary as v
@@ -158,15 +158,52 @@ def _need_step(step: object) -> StepRef:
     return step
 
 
-def _write_edges(store, instance_id: str, edges: Sequence[EdgeRecord]) -> tuple[int, int]:
+def _stated_places(store, holds_no_record, earlier: Sequence[Artifact]) -> set[tuple[int, int]]:
+    """The caller's statement as (place among the inputs, line). Every line is named by its
+    number: there is no form for all lines of a file."""
+    if holds_no_record is None:
+        return set()
+    if not isinstance(holds_no_record, Mapping):
+        raise InvalidRecord("the lines that hold no record are given as {input: [line numbers]}")
+    places = {artifact.instance_id: index for index, artifact in enumerate(earlier)}
+    stated: set[tuple[int, int]] = set()
+    for ref, lines in holds_no_record.items():
+        artifact = resolve_jsonl(store, ref, "a file whose lines are stated to hold no record")
+        index = places.get(artifact.instance_id)
+        if index is None:
+            raise InvalidRecord(
+                f"lines of {shown_name(artifact)} are stated to hold no record and it is not "
+                "among the inputs", artifact=ref)
+        if isinstance(lines, (str, bytes)) or not isinstance(lines, Iterable):
+            raise InvalidRecord(f"the lines of {ref} are given by their numbers, one by one")
+        for line in lines:
+            if type(line) is not int:
+                raise InvalidRecord(f"the lines of {ref} are given by their numbers, one by one")
+            if (index, line) in stated:
+                raise InvalidRecord(f"{shown_name(artifact)} line {line} is stated twice")
+            stated.add((index, line))
+    return stated
+
+
+def _write_edges(
+    store, instance_id: str, edges: Sequence[EdgeRecord], statement=None
+) -> tuple[int, int]:
     """Hand the edges to the store in one call and return how many were new and how
     many links held weak they replaced. The store passes over an edge it holds already
     and refuses, whole, a call with an edge for a record that has another edge."""
-    if not edges:
+    if not edges and statement is None:
         return 0, 0
     held = {edge.child.locator for edge in store.edges(instance_id)}
-    cleared = store.add_recovered_edges(instance_id, edges)
+    cleared = store.add_recovered_edges(instance_id, edges, statement=statement)
     return sum(1 for edge in edges if edge.child_locator not in held), cleared
+
+
+def _statement(found, derivation: str, step: StepRef):
+    """What is stored of the caller's statement. A run that another unread line blocks
+    links nothing, so nothing rests on the statement and none is kept."""
+    if not found.stated or found.unread:
+        return None
+    return derivation, step, found.stated
 
 
 def _unread_reason(unread) -> str | None:
@@ -219,6 +256,7 @@ def recover_copy_step(
     step: StepRef,
     text_field: str = "text",
     write: bool = True,
+    holds_no_record: Mapping[str, Sequence[int]] | None = None,
 ) -> RecoveryResult:
     """Recover the links of one copy step (shuffle, chunk, merge) for one file it
     wrote (plan 3.3 "Copy steps").
@@ -242,6 +280,12 @@ def recover_copy_step(
     While a named file holds a line that is not blank and gives no text, no record
     is linked at all: the result counts the lines in ``unread_input_lines``. A file
     with such lines and not one text is refused (``InputNotRead``).
+
+    ``holds_no_record`` is the caller's statement that named lines of named inputs
+    hold no record although they cannot be read: ``{input: [line numbers]}``. A
+    number that is blank, readable or not in the file is refused. The statement is
+    stored with the links, holds for this call alone, and every "does not contain"
+    that rests on them says so.
 
     With ``write`` false nothing is written and the result alone comes back."""
     step = _need_step(step)
@@ -269,14 +313,20 @@ def recover_copy_step(
         RegisteredFile(store, artifact, function=function, text_field=text_field)
         for artifact in earlier_artifacts
     ]
+    stated = _stated_places(store, holds_no_record, earlier_artifacts)
     try:
         found = match_records(
-            store, later_file, earlier_files, step=step, derivation=v.DERIVED_FINGERPRINT
+            store, later_file, earlier_files, step=step, derivation=v.DERIVED_FINGERPRINT,
+            stated=stated,
         )
     finally:
         for file in earlier_files:
             file.close()
-    written, cleared = _write_edges(store, later_file.instance_id, found.edges) if write else (0, 0)
+    written, cleared = 0, 0
+    if write:
+        written, cleared = _write_edges(
+            store, later_file.instance_id, found.edges,
+            _statement(found, v.DERIVED_FINGERPRINT, step))
     return RecoveryResult(
         kind=KIND_COPY_STEP,
         step=step,
@@ -301,6 +351,7 @@ def recover_copy_step(
         dry_run=not write,
         unread_input_lines=sum(item.count for item in found.unread),
         weak_links_cleared=cleared,
+        stated_no_record_lines=len(found.stated),
     )
 
 
@@ -478,6 +529,7 @@ def recover_sanitizer(
     log_input: str | None = None,
     text_field: str = "text",
     write: bool = True,
+    holds_no_record: Mapping[str, Sequence[int]] | None = None,
 ) -> RecoveryResult:
     """Recover the links of a sanitizer, a deterministic rewrite, for one file it
     wrote (plan 3.3 "Deterministic rewrite", F8).
@@ -545,6 +597,10 @@ def recover_sanitizer(
     try:
         function = normalise.get(store.normaliser)
     except UnknownNormaliser as error:
+        if holds_no_record:
+            raise InvalidRecord(
+                "lines are stated to hold no record, and without the normaliser no record is "
+                "matched, so nothing could rest on the statement") from None
         return _degraded(
             store, later_artifact, earlier_artifact,
             step=step, drops=drops, logged=log_path is not None, log_path=log_path,
@@ -554,11 +610,13 @@ def recover_sanitizer(
     later_file = RegisteredFile(store, later_artifact, function=function, text_field=text_field)
     earlier_file = RegisteredFile(store, earlier_artifact, function=function, text_field=text_field)
     logged = {skip.line for skip in skips}
+    stated = _stated_places(store, holds_no_record, [earlier_artifact])
     try:
         found = match_records(
             store, later_file, [earlier_file],
             step=step, derivation=v.DERIVED_FUNCTION,
             excluded={(0, line) for line in logged | _recorded_skips(store, earlier_artifact, step.name)},
+            stated=stated,
         )
     finally:
         earlier_file.close()
@@ -566,7 +624,9 @@ def recover_sanitizer(
     new_drops = written = cleared = 0
     if write:
         new_drops = _plan_drops(store, later_file.instance_id, drops)
-        written, cleared = _write_edges(store, later_file.instance_id, found.edges)
+        written, cleared = _write_edges(
+            store, later_file.instance_id, found.edges,
+            _statement(found, v.DERIVED_FUNCTION, step))
         if drops:
             store.add_drops(later_file.instance_id, drops)
     return RecoveryResult(
@@ -593,4 +653,5 @@ def recover_sanitizer(
         dry_run=not write,
         unread_input_lines=sum(item.count for item in found.unread),
         weak_links_cleared=cleared,
+        stated_no_record_lines=len(found.stated),
     )

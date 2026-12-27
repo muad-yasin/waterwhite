@@ -199,6 +199,9 @@ def _conclude(mint, walk: Session, artifact: Artifact, outcome: Outcome) -> Proo
         harness_logs=tuple(walk.logs[job] for job in outcome.jobs),
         walked=outcome.walked,
         files_not_checked=tuple(walk.name(lacking.instance_id) for lacking in missing),
+        stated_no_record=tuple(
+            statement for instance in sorted(outcome.stated)
+            for statement in walk.store.statements(instance)),
     )
     return mint(
         instance_id=artifact.instance_id, kind=artifact.kind, names=artifact.names, request=request,

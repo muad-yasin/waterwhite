@@ -53,6 +53,7 @@ from .views import (
     Reference,
     Segment,
     SegmentStep,
+    Statement,
     ShuffleDigest,
     SourceLink,
     StoredDrop,
@@ -716,6 +717,29 @@ class ReadMixin(StoreCore):
             "WHERE a.instance_id = ? AND o.locator = ?",
             (ref.instance_id, ref.locator),
         ).fetchone() is not None
+
+    def statements(self, instance_id: str | None = None) -> list[Statement]:
+        """The stored statements that input lines hold no record: all of them, or those
+        given to a recovery of the artifact ``instance_id``."""
+        name = ("COALESCE((SELECT MIN(name) FROM artifact_name n WHERE n.artifact_id = "
+                "{0}.artifact_id), {0}.instance_id)")
+        where, held = ("", ()) if instance_id is None else ("WHERE a.instance_id = ? ", (instance_id,))
+        rows = self._conn.execute(
+            f"SELECT {name.format('a')}, s.step_name, {name.format('i')}, s.line, "
+            "s.derivation, s.step_version, s.param_digest FROM stated_no_record s "
+            "JOIN artifact a ON a.artifact_id = s.artifact_id "
+            "JOIN artifact i ON i.artifact_id = s.input_artifact_id "
+            f"{where}ORDER BY s.artifact_id, s.derivation, s.step_name, s.step_version, "
+            "s.param_digest, s.input_artifact_id, s.line", held)
+        grouped: dict[tuple, list[int]] = {}
+        for artifact, step, source, line, derivation, version, digest in rows:
+            grouped.setdefault((artifact, step, source, derivation, version, digest), []).append(line)
+        return [Statement(key[0], key[1], key[2], tuple(lines)) for key, lines in grouped.items()]
+
+    def has_statements(self, instance_id: str) -> bool:
+        return self._conn.execute(
+            "SELECT 1 FROM stated_no_record s JOIN artifact a ON a.artifact_id = s.artifact_id "
+            "WHERE a.instance_id = ? LIMIT 1", (instance_id,)).fetchone() is not None
 
     def edges(self, instance_id: str) -> Iterator[StoredEdge]:
         """Every edge whose child lies in this artifact, in line order of the child."""

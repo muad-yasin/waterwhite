@@ -41,7 +41,7 @@ def old_store(folder, monkeypatch, b_lines, text_field="text"):
                                           text_field=text_field)
         assert made.recovered == 1
     raw = sqlite3.connect(db)
-    raw.executescript("DROP TABLE weak_link; DROP TABLE file_text; "
+    raw.executescript("DROP TABLE weak_link; DROP TABLE file_text; DROP TABLE stated_no_record; "
                       "UPDATE meta SET value = '5' WHERE key = 'schema_version';")
     raw.close()
     return db

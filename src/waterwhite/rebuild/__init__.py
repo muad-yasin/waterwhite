@@ -159,5 +159,8 @@ def build_report(store, request: Withdrawal, *,
         store, request, session, withheld)
     if withheld:
         document["withheld"] = [w.to_json() for w in withheld]
+    statements = store.statements()
+    if statements:  # what the report reads clean may rest on a person's word, and says whose lines
+        document["stated_no_record"] = [statement.to_json() for statement in statements]
     session.ensure_current()
     return document

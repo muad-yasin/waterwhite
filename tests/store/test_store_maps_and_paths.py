@@ -511,6 +511,7 @@ def test_a_store_of_schema_4_is_migrated_with_its_trace_rows_in_their_segments_a
     # the store as schema 4 left it
     raw.execute("DROP TABLE weak_link")  # step 6 taken back first
     raw.execute("DROP TABLE file_text")
+    raw.execute("DROP TABLE stated_no_record")
     raw.execute("DROP INDEX trace_row_segment_document")
     raw.execute("ALTER TABLE trace_row DROP COLUMN segment_id")
     raw.execute("DROP TABLE shard_files_check")
