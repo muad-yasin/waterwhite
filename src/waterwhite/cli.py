@@ -1372,8 +1372,8 @@ def _withheld_lines(made: dict) -> list[str]:
 
 
 def _exact_rerun_text(restart: dict) -> list[str]:
-    """The line of a run that has a stale segment: its exact-rerun restart, as the
-    report states it (docs/interfaces.md 7.1). No line for a run that has none."""
+    """The line of a run that may need an exact rerun: its restart, as the report states
+    it (docs/interfaces.md 7.1). No line for a run whose ``exact_rerun`` is null."""
     exact = restart["exact_rerun"]
     if exact is None:
         return []

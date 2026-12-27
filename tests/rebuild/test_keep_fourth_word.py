@@ -185,7 +185,8 @@ def test_a_replayable_run_whose_only_stale_segment_reads_the_word_is_given_the_p
     # world's runs E and Y do. Its first segment trains on mix-a, which reads the word; its
     # second, on mix-1, is kept, and starts from the checkpoint W@2 registered after the first.
     # The shard of mix-2 loses its map, so mix-2 is unresolved and no mixture of the report is
-    # rewritten: the mixture that reads the word is the only one that may change.
+    # rewritten: of W's mixtures the one that reads the word is the only one that may change.
+    # The runs E and Y read mix-2 and get a restart of their own (D-74 amended).
     world.delete_map("shard-3")
     add_shard(world, "xs/a", [("R2", 3)])
     add_mixture(world, "mix-a", ["xs/a"])
@@ -212,7 +213,12 @@ def test_a_replayable_run_whose_only_stale_segment_reads_the_word_is_given_the_p
     code, out, err = run(world, "report", "withdraw", "A", "--layout", "x=xs/", "--format", "text")
     assert code == 0, err
     lines = [line for line in out.splitlines() if v.RESTART_BASIS_PHASE_START in line]
-    assert len(lines) == 1, f"one phase-start line, for run W, got {lines}"
-    assert re.search(r"\bW\b", lines[0]) and "W/seg-1" in lines[0]
-    assert v.STEP_COMPARISON_NOT_POSSIBLE in lines[0]
+    of_w = [line for line in lines if "run W," in line]
+    assert len(of_w) == 1, f"one phase-start line for run W, got {lines}"
+    assert v.RESTART_BASIS_UNRESOLVED_MIXTURE not in of_w[0], of_w[0]
+    others = [line for line in lines if line not in of_w]
+    assert len(others) == 2, f"one line each for E and Y, got {lines}"
+    assert all(v.RESTART_BASIS_UNRESOLVED_MIXTURE in line for line in others), others
+    assert re.search(r"\bW\b", of_w[0]) and "W/seg-1" in of_w[0]
+    assert v.STEP_COMPARISON_NOT_POSSIBLE in of_w[0]
     assert v.RESTART_EXACT_BY_VERIFY not in out

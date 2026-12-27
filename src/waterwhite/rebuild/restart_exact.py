@@ -9,8 +9,9 @@ verified for the run's release), the phase start is stated as an assumption and 
 entry says that no step comparison is possible (F7).
 
 A segment on a mixture that may change and for which no corrected mixture is named (no
-successor is registered, or the mixture reads the fourth word) cannot be compared. It
-counts as a segment that may differ: ``verify`` never names a later one past it.
+successor is registered, the mixture reads the fourth word, or it is unresolved) cannot
+be compared. It counts as a segment that may differ: ``verify`` never names a later one
+past it.
 
 Whether a run record holds every setting a replay needs is the check of
 ``replay_check``, which the report asks as well: a run that fails it is given the
@@ -25,6 +26,17 @@ from collections.abc import Mapping
 from .. import vocabulary as v
 from ..errors import IntegrityFault, WaterwhiteError
 from . import replay_check, verify_caches
+
+
+# The actions of a mixture after which a run on it may read another data order.
+_MAY_CHANGE = (v.ACTION_REWRITE, v.ACTION_CLEAN_PLACE_NOT_STATED, v.UNRESOLVED)
+
+
+def _phase_start_basis(action: str | None) -> str:
+    """The basis of a phase start, by the action of the mixture of the segment it is."""
+    if action == v.UNRESOLVED:
+        return v.RESTART_BASIS_UNRESOLVED_MIXTURE
+    return v.RESTART_BASIS_PHASE_START
 
 
 def _reads(trace) -> tuple:
@@ -79,8 +91,7 @@ def _uncompared(store, mixtures: Mapping, item: dict) -> bool:
     segment = store.segment(item["segment"])
     if segment is None:
         return False
-    action = mixtures.get(segment.mixture_instance_id, {}).get("action")
-    return action in (v.ACTION_REWRITE, v.ACTION_CLEAN_PLACE_NOT_STATED)
+    return mixtures.get(segment.mixture_instance_id, {}).get("action") in _MAY_CHANGE
 
 
 def exact_rerun_restarts(store, report: Mapping, caches: list[dict]) -> list[dict]:
@@ -112,50 +123,46 @@ def exact_rerun_restarts(store, report: Mapping, caches: list[dict]) -> list[dic
                     continue
                 fallback = segment
         segment, step = replay_check.phase_start(store, fallback)
+        mixture = mixtures.get(store.segment(segment).mixture_instance_id, {})
         entries.append({"run": run, "segment": segment, "step": step,
-                        "basis": v.RESTART_BASIS_PHASE_START,
+                        "basis": _phase_start_basis(mixture.get("action")),
                         "step_comparison": v.STEP_COMPARISON_NOT_POSSIBLE})
     return entries
 
 
 def exact_rerun_of_report(store, artifacts: list[dict]) -> dict[str, dict]:
     """The ``exact_rerun`` object of the report's ``restarts`` entry, for every run that
-    has a stale segment: a segment whose mixture the report says needs a successor.
-    A run that has none is not in the result (its entry holds null).
+    has a segment on a mixture that is rewritten, reads the fourth word or is
+    unresolved. A run that has none is not in the result (its entry holds null).
 
-    A replayable run (``replay_check.replayable`` over its stale segments, the check
-    ``verify`` makes) gets no step: its restart is stated by ``verify`` once the
-    successor shards exist, because the corrected data order is built from them. Any
-    other run gets the phase start as an assumption, the same segment, step and basis
-    ``exact_rerun_restarts`` states for it. So does a run with a segment on a mixture
-    that reads the fourth word: ``verify`` names no corrected mixture for it, so the
-    restart it could state later is not stated, and the phase start of the earliest
-    segment over a mixture that may change is given instead."""
-    rewritten = {entry["instance"] for entry in artifacts
-                 if entry["kind"] == v.KIND_MIXTURE and entry["action"] == v.ACTION_REWRITE}
-    # A mixture that reads the fourth word may or may not change: where the copies that
-    # return land is not stated. A run over one is never told it needs no exact rerun.
-    unstated = {entry["instance"] for entry in artifacts
-                if entry["kind"] == v.KIND_MIXTURE
-                and entry["action"] == v.ACTION_CLEAN_PLACE_NOT_STATED}
-    changed = rewritten | unstated
+    A replayable run (``replay_check.replayable`` over those segments, the check
+    ``verify`` makes) whose such mixtures are all rewritten gets no step: its restart is
+    stated by ``verify`` once the successor shards exist, because the corrected data
+    order is built from them. Any other run gets the phase start of the earliest of
+    those segments as an assumption, the same segment, step and basis
+    ``exact_rerun_restarts`` states for a run that is not replayable. For a mixture that
+    reads the fourth word or is unresolved ``verify`` names no corrected mixture, so the
+    restart it could state later is not stated."""
+    actions = {entry["instance"]: entry["action"] for entry in artifacts
+               if entry["kind"] == v.KIND_MIXTURE}
     found: dict[str, dict] = {}
     for run in store.runs():
         stale = []
         for name in store.segments(run):
             held = store.segment(name)
-            if held is not None and held.mixture_instance_id in changed:
+            if held is not None and actions.get(held.mixture_instance_id) in _MAY_CHANGE:
                 stale.append(held)
         if not stale:
             continue
         replayable = replay_check.replayable(stale)
-        if replayable and not any(held.mixture_instance_id in unstated for held in stale):
+        if replayable and all(actions[held.mixture_instance_id] == v.ACTION_REWRITE
+                              for held in stale):
             found[run] = {"run_record_replayable": True, "segment": stale[0].name, "step": None,
                           "basis": v.RESTART_EXACT_BY_VERIFY, "step_comparison": None}
         else:
             segment, step = replay_check.phase_start(store, stale[0].name)
             found[run] = {"run_record_replayable": replayable, "segment": segment, "step": step,
-                          "basis": v.RESTART_BASIS_PHASE_START,
+                          "basis": _phase_start_basis(actions[stale[0].mixture_instance_id]),
                           "step_comparison": v.STEP_COMPARISON_NOT_POSSIBLE}
     return found
 

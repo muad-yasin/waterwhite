@@ -350,6 +350,11 @@ RESTART_BASIS_ORDER_DIFFERS = (
     "the first step at which the corrected order differs from the historical one"
 )
 RESTART_BASIS_PHASE_START = "the phase start, stated as an assumption"
+# The same, where the segment the restart starts at trained on an unresolved mixture:
+# settling that mixture may remove the need (docs/interfaces.md 7.1, 7.3).
+RESTART_BASIS_UNRESOLVED_MIXTURE = (
+    "the phase start, stated as an assumption; it rests on an unresolved mixture"
+)
 
 # What the report says of the exact-rerun restart of a run whose record holds every
 # setting a replay needs: the restart is stated by the verification, not by the report

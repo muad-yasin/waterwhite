@@ -159,8 +159,8 @@ same strings. Beside the words of the answers, the vocabulary holds:
   record"; `MISSING_LINK_FILE_LEVEL`, the sentence of a missing link whose evidence is
   a file-level link, with a place for the member; the restart words
   `RESTART_BASIS_LAST_CLEAR`, `RESTART_NOT_PROVEN` "no exposure-free restart is
-  proven", `RESTART_BASIS_LINEAGE_START`, `RESTART_BASIS_ORDER_DIFFERS` and
-  `RESTART_BASIS_PHASE_START`, and beside them `STEP_COMPARISON_MADE` "made" and
+  proven", `RESTART_BASIS_LINEAGE_START`, `RESTART_BASIS_ORDER_DIFFERS`,
+  `RESTART_BASIS_PHASE_START` and `RESTART_BASIS_UNRESOLVED_MIXTURE`, and beside them `STEP_COMPARISON_MADE` "made" and
   `STEP_COMPARISON_NOT_POSSIBLE` "not possible"; the results of a comparison of the
   two sides, `SIDES_EQUAL` "equal", `SIDES_DIFFER` "differ", `SIDES_NOT_COMPARED`
   "not compared" and `SIDES_NOT_CLAIMED` "not claimed" (`SIDES_RESULTS`); the two
@@ -1315,13 +1315,16 @@ names]}`, `placement` the file read (null where none was given for the layout) a
 `place_not_stated` the shards of the layout that read the word. It is `{}` with no
 `--layout`. `groups.by_layout` and `groups.layouts` do not change.
 
-**The restart where the place is not stated.** A run that has a segment on a mixture that
-reads the fourth word is never given "no exact rerun": its `exact_rerun` is the phase start
-of its earliest segment over a mixture that is rewritten or reads the word, as an assumption
-(`RESTART_BASIS_PHASE_START`, `STEP_COMPARISON_NOT_POSSIBLE`), because `verify` names no
-corrected mixture for it. `run_record_replayable` still says what the run records say, so a
-replayable run in this case has `run_record_replayable` true and the phase start as its step
-(the exception to the two cases below).
+**The restart where no corrected mixture can be built.** A run that has a segment on a
+mixture that reads the fourth word, or on an unresolved mixture, is never given "no exact
+rerun": its `exact_rerun` is the phase start of its earliest segment over a mixture that is
+rewritten, reads the word or is unresolved, as an assumption (`STEP_COMPARISON_NOT_POSSIBLE`),
+because `verify` names no corrected mixture for it. The `basis` is
+`RESTART_BASIS_UNRESOLVED_MIXTURE` where that earliest segment trained on an unresolved
+mixture, so that a reader knows that settling the mixture may remove the need, and
+`RESTART_BASIS_PHASE_START` otherwise. `run_record_replayable` still says what the run records
+say, so a replayable run in this case has `run_record_replayable` true and the phase start as
+its step (the exception to the two cases below).
 
 **Where an entry's keys are null.** A kept JSONL file has `records`, `counts` (all of
 its lines under keep), `records_removed` 0 and `removed` empty, and `rows_in_successor`
@@ -1397,9 +1400,10 @@ itself is not computed by the report: it needs the corrected data order, which n
 the document lengths of the successor shards, and those exist only after the team's
 builder has made them from this report. It is stated by `verify` (section 7.3). The
 report states, for every run that has a stale segment, which of the two cases the run
-is in. A segment is stale where its mixture needs a successor under the request: the
-mixtures the report lists under `needs_successor` say which. A run that has a stale
-segment and no registered checkpoint has an entry in `restarts` too: the entry of a
+is in. A segment is stale here where its mixture needs a successor under the request (the
+mixtures the report lists under `needs_successor`), reads "clean, place not stated" or is
+unresolved, so that it may need one. A run that has a stale segment and no registered
+checkpoint has an entry in `restarts` too: the entry of a
 run for which no exposure-free restart is proven, with its `exact_rerun`.
 
 Every entry of `restarts` ends with the key `exact_rerun`, which is null for a run
@@ -1420,9 +1424,11 @@ that has no stale segment, and otherwise the object
   `step_comparison` is null: the restart is left to `verify`, which can state it
   after the successor shards exist, and the report names no step.
 - For a run that is not replayable `step` is the phase start, the first step of the
-  earliest stale segment, as an assumption: `basis` is `RESTART_BASIS_PHASE_START` and
-  `step_comparison` is `STEP_COMPARISON_NOT_POSSIBLE`. `verify` states the same
-  segment, step and basis for the run, and without trying the replay.
+  earliest stale segment, as an assumption: `basis` is `RESTART_BASIS_PHASE_START`, or
+  `RESTART_BASIS_UNRESOLVED_MIXTURE` where that segment trained on an unresolved mixture,
+  and `step_comparison` is `STEP_COMPARISON_NOT_POSSIBLE`. Where `verify` has an entry for
+  the run it states the same segment, step and basis, and without trying the replay; a run
+  with no segment it can read as stale has no entry there (section 7.3).
 
 The text form of the report also prints the files upstream of the artifacts (each with
 its action or "no action" and its reason) and, from `groups.layouts`, a line when the
@@ -1683,12 +1689,13 @@ the successors registered, holds every instance of the report and is certified.
   earliest stale segment of the run, `basis` is `RESTART_BASIS_PHASE_START` and
   `step_comparison` is `STEP_COMPARISON_NOT_POSSIBLE` (F7), and the replay is not
   tried. The report states the same segment, step and basis for that run.
-  A segment over a mixture that the report rewrites with no successor registered, or
-  that reads "clean, place not stated", has no corrected mixture and cannot be compared.
-  In a run that has a `restarts` entry it counts among the segments above: `verify`
-  names no later segment past it, and where no earlier segment reads differently,
-  `step` is the phase start of that segment, with the same `basis` and
-  `step_comparison` as for a run that is not replayable.
+  A segment over a mixture that the report rewrites with no successor registered, that
+  reads "clean, place not stated" or that is unresolved, has no corrected mixture and
+  cannot be compared. In a run that has a `restarts` entry it counts among the segments
+  above: `verify` names no later segment past it, and where no earlier segment reads
+  differently, `step` is the phase start of that segment, with the `basis` and
+  `step_comparison` of a run that is not replayable. Wherever a phase start is of a segment
+  over an unresolved mixture, `basis` is `RESTART_BASIS_UNRESOLVED_MIXTURE`.
 
 The keys of Check 9's rows are keys of this document: `multisets`,
 `unresolved_records` and `differing_records`; `per_shard_digests`;

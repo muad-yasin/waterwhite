@@ -318,3 +318,87 @@ def test_a_replayable_run_with_a_segment_that_cannot_be_compared_gets_its_phase_
             "step_comparison": v.STEP_COMPARISON_NOT_POSSIBLE}]
     finally:
         world.store.close()
+
+
+# --- A run over an unresolved mixture ----------------------------------------------------
+
+ON_UNRESOLVED = "the phase start, stated as an assumption; it rests on an unresolved mixture"
+
+
+def unresolved_mixture(world) -> None:
+    """mix-u: one shard with no map, so the report cannot say whether it must change."""
+    add_shard(world, "xs/nm", [("R2", 3)], rows=False)
+    add_mixture(world, "mix-u", ["xs/nm"])
+
+
+def four_keys(entry: dict) -> tuple:
+    return entry["segment"], entry["step"], entry["basis"], entry["step_comparison"]
+
+
+def test_a_run_over_an_unresolved_mixture_only_is_given_the_phase_start(tmp_path):
+    world = rb_kit.build(tmp_path / "w", successors=True)
+    try:
+        unresolved_mixture(world)
+        add_run(world, "W", [("W/seg-1", "mix-u")])
+        document = report_through_cli(world)
+        assert exact(document, "W") == phase_start("W/seg-1", 1) | {
+            "run_record_replayable": True, "basis": ON_UNRESOLVED}
+        code, out, err = run(world, "report", "withdraw", "A", "--format", "text")
+        assert code == 0, err
+        (line,) = statement_lines(out, "exact rerun, run W,")
+        assert "rests on an unresolved mixture" in line
+        assert "W" not in verified(world, tmp_path, document)  # no stale segment to verify
+    finally:
+        world.store.close()
+
+
+@pytest.mark.parametrize("order, basis", [
+    (("mix-u", "mix-2"), ON_UNRESOLVED),
+    (("mix-2", "mix-u"), v.RESTART_BASIS_PHASE_START),
+], ids=["unresolved first", "stale first"])
+def test_report_and_verify_start_at_the_earliest_of_an_unresolved_and_a_stale_segment(
+        order, basis, tmp_path, monkeypatch):
+    world = build_missing(monkeypatch, tmp_path, "random_seed", only_run="W")
+    try:
+        unresolved_mixture(world)
+        add_run(world, "W", [("W/seg-1", order[0]), ("W/seg-2", order[1])])
+        document = report_through_cli(world)
+        reported = exact(document, "W")
+        assert reported == phase_start("W/seg-1", 1) | {"basis": basis}
+        assert four_keys(verified(world, tmp_path, document)["W"]) == four_keys(reported)
+    finally:
+        world.store.close()
+
+
+def test_a_run_over_kept_mixtures_only_has_no_exact_rerun(tmp_path):
+    world = rb_kit.build(tmp_path / "w", successors=True)
+    try:
+        unresolved_mixture(world)  # in the store, and read by no segment of W
+        add_run(world, "W", [("W/seg-1", "mix-1"), ("W/seg-2", "mix-1")])
+        assert exact(report_through_cli(world), "W") is None
+    finally:
+        world.store.close()
+
+
+def test_where_the_stale_segment_reads_the_same_verify_starts_at_the_unresolved_one_after_it(
+        tmp_path, monkeypatch):
+    """The step comparison is replaced (the hand-built shards are too short for a
+    replay): the first segment reads the same data, the second cannot be compared."""
+    from waterwhite.rebuild import restart_exact
+
+    world = rb_kit.build(tmp_path / "w", successors=True)
+    try:
+        unresolved_mixture(world)
+        add_run(world, "W", [("W/seg-1", "mix-2"), ("W/seg-2", "mix-u")])
+        monkeypatch.setattr(restart_exact, "_first_difference", lambda *args: None)
+        report = hand_report(world, [("mix-2", "rewrite", "successor of mix-2"),
+                                     ("mix-u", "unresolved", None)])
+        caches = [{"run": "W", "segment": "W/seg-1", "stale": True, "rebuilt": True,
+                   "corrected_mixture": "successor of mix-2"},
+                  {"run": "W", "segment": "W/seg-2", "stale": None, "rebuilt": False,
+                   "corrected_mixture": None}]
+        assert restart_exact.exact_rerun_restarts(world.store, report, caches) == [{
+            "run": "W", "segment": "W/seg-2", "step": 3, "basis": ON_UNRESOLVED,
+            "step_comparison": v.STEP_COMPARISON_NOT_POSSIBLE}]
+    finally:
+        world.store.close()

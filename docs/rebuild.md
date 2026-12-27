@@ -131,9 +131,9 @@ where it can:
   The word is not "keep" and does not begin with it. A shard that is already rewritten or
   unresolved keeps its action. A mixture reads the word when a shard of its snapshot does and
   none is rewritten; a rewritten shard makes it rewrite, and an unresolved one leaves the
-  rule above as it was. Such a mixture is not a mixture that needs no successor, so a run
-  over it is never told that no exact rerun is needed: the report gives the phase start of the
-  earliest segment over it, as an assumption.
+  rule above as it was. Neither such a mixture nor an unresolved one is a mixture that needs
+  no successor, so a run over either is never told that no exact rerun is needed: the report
+  gives the phase start of the earliest segment that may need it, as an assumption.
 
 ### 2.2a The files upstream of the artifacts
 
@@ -231,6 +231,10 @@ which is the build mode of plan 4.2 (the byte compare of shards).
 - For a run that is not replayable, the report itself gives the phase start, the first
   step of the earliest stale segment of the run, as an assumption, and says that no step
   comparison is possible (F7). `verify` states the same, without trying the replay.
+- A run with a segment on an unresolved mixture, or on one that reads "clean, place not
+  stated", gets the phase start from the report whether or not it is replayable. Where the
+  phase start is of a segment on an unresolved mixture, its basis says so: settling that
+  mixture may remove the need.
 
 Where a run has a stale segment and no registered checkpoint, the report still has an
 entry for it. The two restarts are two keys of one entry (docs/interfaces.md 7.1).
