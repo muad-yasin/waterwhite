@@ -39,6 +39,9 @@ from ._reads import (
 from .views import ConsumedDocument, StoredEdge, TraceState
 
 READERS = 4
+# Below this size of the database file the reads are made one after another: opening
+# connections and starting threads costs more than a small store's reads can gain.
+TOGETHER_FROM_BYTES = 16_000_000
 _NULL = -(1 << 62) - 1  # stands for NULL in a column of numbers; no store writes it
 
 
@@ -138,12 +141,13 @@ class ColumnMixin(ReadMixin):
         return reader
 
     def read_together(self, tasks: Sequence[Callable]) -> list:
-        """The result of each task, each given a store to read from. They run at the
-        same time where this connection's state can be had on other connections: not
-        inside a transaction of this one, whose changes another does not see, and not
-        where another connection cannot be opened. All see one state of the store, or
-        the read is refused (``StoreWrittenDuringQuery``)."""
-        if len(tasks) < 2 or self._conn.in_transaction:
+        """The result of each task, each given a store to read from. In a store large
+        enough to gain by it they run at the same time, where this connection's state
+        can be had on other connections: not inside a transaction of this one, whose
+        changes another does not see, and not where another connection cannot be
+        opened. All that run at the same time see one state of the store, or the read
+        is refused (``StoreWrittenDuringQuery``)."""
+        if len(tasks) < 2 or self._conn.in_transaction or self._path.stat().st_size < TOGETHER_FROM_BYTES:
             return [task(self) for task in tasks]
         mark = self.state_mark()
         try:
